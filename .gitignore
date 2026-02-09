@@ -11,9 +11,51 @@ todo.md
 character_gender_map.json
 converted_book.txt
 speaker_attributed_book.jsonl
+char_id_checkpoint.json
 tag_added_lines_chunks.txt
 !sample_book_and_audio/tag_added_lines_chunks.txt
 extracted_book.txt
 chapter_list.txt
 chapters.txt
 cover.jpg
+reference_clips/
+debug_audio_errors/
+pipeline_state.json
+uploaded_books/
+.cursor
+static_files/narrator_voices/*.wav
+static_files/narrator_voices/*.txt
+!static_files/narrator_voices/Female Narrator.wav
+!static_files/narrator_voices/Female Narrator.txt
+!static_files/narrator_voices/Male Narrator.wav
+!static_files/narrator_voices/Male Narrator.txt
+!static_files/narrator_voices/default_voice.wav
+!static_files/narrator_voices/default_voice.txt
+tts_configs/.generated/
+.tts_test/
+.claude
+
+# Local-only probe scripts and one-off artifacts (kept on the maintainer's box,
+# never shipped): throughput probes, ASR verifiers, vendored reference docs.
+scratch/
+
+# Provenance note for the live serving environment (a pip freeze of the editable
+# source build); the shipped pins live in requirements.txt and the README table.
+uv_pip_working_version.txt
+
+# AppleDouble sidecar files left by macOS on this shared volume.
+._*
+
+# Character-device junk (.bashrc, .idea, ...) created when a tool is run with
+# HOME pointed at this checkout; they are nodes, not files, and must not be committed.
+.bash_profile
+.bashrc
+.gitconfig
+.gitmodules
+.idea/
+.mcp.json
+.profile
+.ripgreprc
+.vscode/
+.zprofile
+.zshrc
