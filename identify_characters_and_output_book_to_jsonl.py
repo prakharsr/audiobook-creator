@@ -25,52 +25,80 @@ import asyncio
 import traceback
 from openai import OpenAI, AsyncOpenAI
 import warnings
-from utils.file_utils import empty_file
 from utils.llm_utils import check_if_llm_is_up
-from utils.character_extraction_llm import llm_identify_characters_and_output_to_jsonl
+from utils.character_extraction_llm import (
+    clear_char_id_checkpoint,
+    load_char_id_checkpoint,
+    llm_identify_characters_and_output_to_jsonl,
+    preprocess_text_into_lines,
+)
 from dotenv import load_dotenv
 
 load_dotenv()
 
-CHARACTER_IDENTIFICATION_LLM_BASE_URL=os.environ.get("CHARACTER_IDENTIFICATION_LLM_BASE_URL", "http://localhost:1234/v1")
-CHARACTER_IDENTIFICATION_LLM_API_KEY=os.environ.get("CHARACTER_IDENTIFICATION_LLM_API_KEY", "lm-studio")
-CHARACTER_IDENTIFICATION_LLM_MODEL_NAME=os.environ.get("CHARACTER_IDENTIFICATION_LLM_MODEL_NAME", "Qwen/Qwen3-30B-A3B-Instruct-2507")
+from utils.llm_settings import (
+    CHARACTER_IDENTIFICATION_LLM_BASE_URL,
+    CHARACTER_IDENTIFICATION_LLM_API_KEY,
+    CHARACTER_IDENTIFICATION_LLM_MODEL_NAME,
+    LLM_TIMEOUT,
+)
 
-async_openai_client = AsyncOpenAI(base_url=CHARACTER_IDENTIFICATION_LLM_BASE_URL, api_key=CHARACTER_IDENTIFICATION_LLM_API_KEY)
+async_openai_client = AsyncOpenAI(base_url=CHARACTER_IDENTIFICATION_LLM_BASE_URL, api_key=CHARACTER_IDENTIFICATION_LLM_API_KEY, timeout=LLM_TIMEOUT)
 model_name = CHARACTER_IDENTIFICATION_LLM_MODEL_NAME
 
 def extract_dialogues(text):
     """Extract dialogue lines enclosed in quotes."""
     return re.findall(r'("[^"]+")', text)
 
-async def identify_characters_and_output_book_to_jsonl(text: str):
+async def identify_characters_and_output_book_to_jsonl(text: str, force_fresh: bool = False):
     """
-
     TWO-PASS APPROACH: Extract all characters first, then attribute dialogue.
-    
+
     Pass 1: Extract ALL characters from entire text (including dialogue)
     Pass 2: Attribute speakers to dialogue (pure matching, no character creation)
 
+    Resumable: unless force_fresh is set, an existing verified checkpoint
+    (see load_char_id_checkpoint) is loaded and the run resumes after the
+    already-completed work; otherwise all checkpoint state is cleared for a
+    fresh run.
+
     Args:
         text (str): The input text to be processed, typically a book or script.
+        force_fresh (bool): When True, ignore any existing checkpoint and run
+            from scratch (also used when no resumable checkpoint exists).
 
     Outputs:
         - speaker_attributed_book.jsonl: A JSONL file where each line contains a speaker and their corresponding dialogue or narration.
         - character_gender_map.json: A JSON file containing gender and age scores for each character.
     """
-    # Clear the output JSONL file
-    empty_file("speaker_attributed_book.jsonl")
+    checkpoint = None if force_fresh else load_char_id_checkpoint(text, model_name)
+    if checkpoint is None:
+        clear_char_id_checkpoint()
 
-    yield("Identifying Characters. Progress 0%")
+    if checkpoint is None:
+        yield "Starting fresh character identification."
+    elif checkpoint["pass1_complete"]:
+        if not checkpoint["consolidation_complete"]:
+            done = len(checkpoint["consolidation_done"])
+            total_chars = sum(1 for k in checkpoint["character_map"] if k not in ("narrator", "unknown"))
+            yield f"Resuming description consolidation from character {done}/{total_chars} (Pass 1 character map restored from checkpoint)."
+        else:
+            n = len(checkpoint["line_map_prefix"])
+            total_items = len(preprocess_text_into_lines(text))
+            yield f"Resuming Pass 2 from line {n}/{total_items} (Pass 1 character map restored from checkpoint)."
+    else:
+        done = checkpoint["pass1_done_batches"]
+        total = checkpoint["pass1_total_batches"]
+        yield f"Resuming Pass 1 from batch {done}/{total}."
 
     async for update in llm_identify_characters_and_output_to_jsonl(
-        text, async_openai_client, model_name
+        text, async_openai_client, model_name, checkpoint=checkpoint
     ):
         yield update
 
     yield "Character Identification Completed. You can now move onto the next step (Audiobook generation)."
 
-async def process_book_and_identify_characters():
+async def process_book_and_identify_characters(force_fresh: bool = False):
     is_llm_up, message = await check_if_llm_is_up(async_openai_client, model_name)
 
     if not is_llm_up:
@@ -79,7 +107,7 @@ async def process_book_and_identify_characters():
     f = open("converted_book.txt", "r", encoding='utf-8')
     book_text = f.read()
 
-    async for update in identify_characters_and_output_book_to_jsonl(book_text):
+    async for update in identify_characters_and_output_book_to_jsonl(book_text, force_fresh=force_fresh):
         yield update
 
 async def main():

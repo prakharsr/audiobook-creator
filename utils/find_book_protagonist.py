@@ -22,7 +22,9 @@ from bs4 import BeautifulSoup
 import traceback
 from openai import OpenAI, AsyncOpenAI
 
-from utils.llm_utils import check_if_have_to_include_no_think_token, clean_thinking_tags
+from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
+from utils.llm_settings import LLM_TIMEOUT
+from utils.prompts import PROTAGONIST_SYSTEM_PROMPT, render_protagonist_user
 
 async def find_book_protagonist_using_search_engine_and_llm(book_title, async_openai_client: AsyncOpenAI, model_name, search_method='google'):
     """
@@ -223,27 +225,27 @@ async def find_book_protagonist_using_search_engine_and_llm(book_title, async_op
         # If we have search results, use LLM to extract the protagonist
         if combined_text:
             # Prompt for the AI to extract protagonist information
-            prompt = f"""
-            Based on the following search results about the book "{book_title}", 
-            identify who the protagonist or main character is.
-            Only return the name of the protagonist, NOTHING ELSE.
-            If you cannot determine the protagonist, return "unknown"
-            
-            Search results:
-            {combined_text}
-            """
+            prompt = render_protagonist_user(book_title, combined_text)
             
             # Make the API call to LLM
 
+            sampling = get_sampling_params("general")
+            extra_body = get_thinking_extra_body() or {}
+            extra_body["top_k"] = sampling["top_k"]
+            extra_body["min_p"] = sampling["min_p"]
+            extra_body["repetition_penalty"] = sampling["repetition_penalty"]
             response = await async_openai_client.chat.completions.create(
                 model=model_name,
                 messages=[
-                    {"role": "system", "content": f"{check_if_have_to_include_no_think_token()} You are a helpful assistant that extracts book protagonist information from text."},
+                    {"role": "system", "content": PROTAGONIST_SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0
+                temperature=sampling["temperature"],
+                top_p=sampling["top_p"],
+                timeout=LLM_TIMEOUT,
+                extra_body=extra_body,
             )
-            
+
             # Extract and return the protagonist information
             raw_protagonist_info = response.choices[0].message.content.strip()
             cleaned_protagonist_info = clean_thinking_tags(raw_protagonist_info)
