@@ -27,6 +27,7 @@ import tempfile
 from word2number import w2n
 import time
 import sys
+import httpx
 from pydub import AudioSegment
 from utils.run_shell_commands import check_if_ffmpeg_is_installed, check_if_calibre_is_installed
 from utils.file_utils import read_json, empty_directory
@@ -34,22 +35,170 @@ from utils.audiobook_utils import merge_chapters_to_m4b, convert_audio_file_form
 from utils.check_if_audio_generator_api_is_up import check_if_audio_generator_api_is_up
 from utils.voice_mapping import get_narrator_and_dialogue_voices, get_voice_for_character_score, get_narrator_voice_for_character
 from utils.text_preprocessing import preprocess_text_for_tts
-from utils.llm_utils import generate_audio_with_retry
+from utils.llm_utils import generate_audio_with_retry, generate_audio_qwen3tts_with_retry, generate_audio_qwen3tts_clone_with_retry
 from dotenv import load_dotenv
+import base64
 
 load_dotenv()
 
-TTS_BASE_URL = os.environ.get("TTS_BASE_URL", "http://localhost:8880/v1")
-TTS_API_KEY = os.environ.get("TTS_API_KEY", "not-needed")
-TTS_MODEL = os.environ.get("TTS_MODEL", "kokoro")
-TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE = int(os.environ.get("TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE", 1))
+from utils.llm_settings import (
+    TTS_BASE_URL,
+    TTS_API_KEY,
+    TTS_MODEL,
+    TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE,
+    QWEN3_TTS_MODEL_NAME,
+    QWEN3_TTS_LANGUAGE,
+    QWEN3_TTS_MAX_NEW_TOKENS,
+    QWEN3_TTS_CLONE_BASE_URL,
+    QWEN3_TTS_CLONE_API_KEY,
+    QWEN3_TTS_CLONE_MODEL_NAME,
+    MAX_REF_CLIP_DURATION_S,
+    INTER_LINE_SILENCE_MS,
+    TTS_TIMEOUT,
+)
 
+NARRATOR_VOICES_DIR = os.path.join("static_files", "narrator_voices")
+# Committed neutral fallback clip for unattributed ("unknown") / clip-less speakers
+# in qwen3-tts voice-cloning runs. Lives in NARRATOR_VOICES_DIR (kept by the
+# gitignore negation) but is NOT a user-selectable narrator voice.
+DEFAULT_VOICE_NAME = "default_voice"
+# Reserved key under which load_reference_clips() exposes the default clip.
+DEFAULT_CLIP_KEY = "__default__"
+os.makedirs(NARRATOR_VOICES_DIR, exist_ok=True)
 os.makedirs("audio_samples", exist_ok=True)
 os.makedirs("generated_audiobooks", exist_ok=True)
 
 async_openai_client = AsyncOpenAI(
-    base_url=TTS_BASE_URL, api_key=TTS_API_KEY
+    base_url=TTS_BASE_URL, api_key=TTS_API_KEY, timeout=TTS_TIMEOUT
 )
+
+httpx_client = httpx.AsyncClient(timeout=TTS_TIMEOUT) if TTS_MODEL == "qwen3-tts" else None
+
+
+def scan_narrator_voices() -> list[str]:
+    """Scan NARRATOR_VOICES_DIR for .wav files that have a matching .txt file.
+    Returns a sorted list of voice names (filename stems)."""
+    voices = []
+    if not os.path.isdir(NARRATOR_VOICES_DIR):
+        return voices
+    for fname in os.listdir(NARRATOR_VOICES_DIR):
+        if fname.lower().endswith(".wav"):
+            stem = fname[:-4]
+            if stem == DEFAULT_VOICE_NAME:
+                continue  # internal fallback clip, not a user-selectable narrator
+            txt_path = os.path.join(NARRATOR_VOICES_DIR, stem + ".txt")
+            if os.path.isfile(txt_path):
+                voices.append(stem)
+    return sorted(voices)
+
+
+def save_narrator_voice(name: str, wav_source_path: str, ref_text: str) -> str:
+    """Save an uploaded narrator voice (WAV + reference text) to NARRATOR_VOICES_DIR.
+    Returns the saved voice name."""
+    safe_name = sanitize_filename(name).strip()
+    if not safe_name:
+        raise ValueError("Voice name cannot be empty after sanitization.")
+
+    # Hard cap: reference clips longer than MAX_REF_CLIP_DURATION_S garble the Base model's
+    # cloned output, so reject the upload up front rather than silently producing a bad clone.
+    from utils.audio_quality_analysis import wav_duration_seconds
+    with open(wav_source_path, "rb") as f:
+        upload_duration = wav_duration_seconds(f.read())
+    if upload_duration > MAX_REF_CLIP_DURATION_S:
+        raise ValueError(
+            f"Narrator voice clip is {upload_duration:.1f}s long, which exceeds the "
+            f"{MAX_REF_CLIP_DURATION_S:.0f}s limit. Reference clips longer than this produce "
+            f"garbled cloned audio. Please trim the clip to {MAX_REF_CLIP_DURATION_S:.0f}s or less."
+        )
+
+    wav_dest = os.path.join(NARRATOR_VOICES_DIR, f"{safe_name}.wav")
+    txt_dest = os.path.join(NARRATOR_VOICES_DIR, f"{safe_name}.txt")
+
+    shutil.copy2(wav_source_path, wav_dest)
+    with open(txt_dest, "w", encoding="utf-8") as f:
+        f.write(ref_text.strip())
+
+    print(f"  Saved narrator voice '{safe_name}': {wav_dest}")
+    return safe_name
+
+
+def load_reference_clips(narrator_voice_name: str | None = None) -> dict:
+    """
+    Load and pre-encode all reference clips for voice cloning.
+    Combines a user-selected narrator clip with auto-generated character clips.
+    Returns a dict: {character_name: {"base64": data_url, "ref_text": transcript, "clip_path": path}}
+    Returns empty dict if no clips are available (falls back to VoiceDesign).
+    """
+    clips = {}
+
+    # Load narrator clip from narrator_voices/ directory
+    if narrator_voice_name:
+        wav_path = os.path.join(NARRATOR_VOICES_DIR, f"{narrator_voice_name}.wav")
+        txt_path = os.path.join(NARRATOR_VOICES_DIR, f"{narrator_voice_name}.txt")
+        if os.path.isfile(wav_path) and os.path.isfile(txt_path):
+            with open(txt_path, "r", encoding="utf-8") as f:
+                ref_text = f.read().strip()
+            if ref_text:
+                with open(wav_path, "rb") as f:
+                    audio_bytes = f.read()
+                b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                clips["narrator"] = {
+                    "base64": f"data:audio/wav;base64,{b64}",
+                    "ref_text": ref_text,
+                    "clip_path": wav_path,
+                }
+                print(f"  Loaded narrator reference clip: {wav_path}")
+        else:
+            print(f"  Warning: Narrator voice '{narrator_voice_name}' not found in {NARRATOR_VOICES_DIR}")
+
+    # Load auto-generated character clips
+    char_mapping_path = "reference_clips/mapping.json"
+    if os.path.exists(char_mapping_path):
+        try:
+            char_mapping = read_json(char_mapping_path)
+            for char_name, entry in char_mapping.items():
+                clip_path = entry.get("clip_path", "")
+                ref_text = entry.get("ref_text", "")
+                if clip_path and os.path.exists(clip_path) and ref_text:
+                    with open(clip_path, "rb") as f:
+                        audio_bytes = f.read()
+                    b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                    clips[char_name.lower()] = {
+                        "base64": f"data:audio/wav;base64,{b64}",
+                        "ref_text": ref_text,
+                        "clip_path": clip_path,
+                    }
+            if char_mapping:
+                print(f"  Loaded {len(char_mapping)} character reference clips")
+        except Exception as e:
+            print(f"  Warning: Failed to load character reference clips: {e}")
+
+    # Inject the committed neutral default clip ONLY when cloning is already
+    # active (real narrator/character clips were loaded above). Loading it
+    # unconditionally would make `clips` non-empty in pure VoiceDesign mode and
+    # wrongly flip use_voice_cloning on, collapsing every voice onto this one clip.
+    if clips:
+        default_wav = os.path.join(NARRATOR_VOICES_DIR, f"{DEFAULT_VOICE_NAME}.wav")
+        default_txt = os.path.join(NARRATOR_VOICES_DIR, f"{DEFAULT_VOICE_NAME}.txt")
+        if os.path.isfile(default_wav) and os.path.isfile(default_txt):
+            with open(default_txt, "r", encoding="utf-8") as f:
+                default_ref_text = f.read().strip()
+            if default_ref_text:
+                with open(default_wav, "rb") as f:
+                    audio_bytes = f.read()
+                b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                clips[DEFAULT_CLIP_KEY] = {
+                    "base64": f"data:audio/wav;base64,{b64}",
+                    "ref_text": default_ref_text,
+                    "clip_path": default_wav,
+                }
+                print(f"  Loaded neutral default reference clip: {default_wav}")
+        else:
+            print(f"  Warning: default clip not found at {default_wav} "
+                  f"(unattributed/clip-less speakers will fall back to VoiceDesign)")
+
+    return clips
+
 
 def sanitize_filename(text):
     # Remove or replace problematic characters
@@ -212,8 +361,7 @@ def validate_book_for_m4b_generation(book_path):
     except Exception as e:
         return False, f"Unexpected error during book validation: {str(e)}", None
 
-async def generate_audio_with_single_voice(output_format, narrator_gender, generate_m4b_audiobook_file=False, book_path="", add_emotion_tags=False):
-    # Read the text from the file
+async def generate_audio_with_single_voice(output_format, narrator_gender, generate_m4b_audiobook_file=False, book_path="", add_emotion_tags=False, narrator_voice_name: str | None = None):
     """
     Generate an audiobook using a single voice for narration and dialogues.
 
@@ -228,6 +376,7 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
         generate_m4b_audiobook_file (bool, optional): Flag to determine whether to generate an M4B file. Defaults to False.
         book_path (str, optional): The file path for the book to be used in M4B creation. Defaults to an empty string.
         add_emotion_tags (bool, optional): Whether to use pre-applied emotion tags in the audiobook. Defaults to False.
+        narrator_voice_name (str, optional): Name of a narrator voice from narrator_voices/ directory. Defaults to None.
 
     Yields:
         str: Progress updates as the audiobook generation progresses through loading text, generating audio,
@@ -269,6 +418,17 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
         narrator_gender=narrator_gender
     )
 
+    # Load reference clips for voice cloning (qwen3-tts only)
+    character_ref_clips = {}
+    use_voice_cloning = False
+    if TTS_MODEL == "qwen3-tts":
+        character_ref_clips = load_reference_clips(narrator_voice_name=narrator_voice_name)
+        if character_ref_clips:
+            use_voice_cloning = True
+            yield f"Loaded {len(character_ref_clips)} reference clips for voice cloning (using Base model)"
+        else:
+            yield "No reference clips found. Using VoiceDesign mode."
+
     # Setup directories
     temp_audio_dir = "temp_audio"
     temp_line_audio_dir = os.path.join(temp_audio_dir, "line_segments")
@@ -278,25 +438,20 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
     os.makedirs(temp_audio_dir, exist_ok=True)
     os.makedirs(temp_line_audio_dir, exist_ok=True)
     
-    # Batch processing parameters
-    semaphore = asyncio.Semaphore(TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE)
-    
     # Initial setup for chapters
     chapter_index = 1
     current_chapter_audio = f"Introduction.wav"
     chapter_files = []
-    
+
     # First pass: Generate audio for each line independently
     total_size = len(lines)
+    chapter_line_map = {}
+
+    semaphore = asyncio.Semaphore(TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE)
 
     progress_counter = 0
-    
-    # For tracking progress with tqdm in an async context
     progress_bar = tqdm(total=total_size, unit="line", desc="Audio Generation Progress")
-    
-    # Maps chapters to their line indices
-    chapter_line_map = {}
-    
+
     async def process_single_line(line_index, line):
         async with semaphore:
             nonlocal progress_counter
@@ -305,13 +460,10 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
                 progress_bar.update(1)
                 progress_counter += 1
                 return None
-                
-            # Split the line into annotated parts
+
             annotated_parts = split_and_annotate_text(line)
-            
-            # Create combined audio using PyDub for seamless concatenation
             combined_audio = AudioSegment.empty()
-            
+
             for part in annotated_parts:
                 text_to_speak = part["text"].strip()
 
@@ -319,100 +471,104 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
                     continue
 
                 voice_to_speak_in = narrator_voice if part["type"] == "narration" else dialogue_voice
-
-                # strip all double quotes from the text to speak
                 text_to_speak = text_to_speak.replace('"', '').replace('\\', '')
-                
-                # Create temporary file for this part
+
                 temp_file = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
                 temp_path = temp_file.name
                 temp_file.close()
-                
+
                 try:
-                    # Generate audio for the part using retry mechanism
-                    audio_buffer = await generate_audio_with_retry(
-                        async_openai_client, 
-                        TTS_MODEL,
-                        text_to_speak, 
-                        voice_to_speak_in
-                    )
-                    
-                    # Write part audio to temp file
+                    if TTS_MODEL == "qwen3-tts":
+                        ref_clip = character_ref_clips.get("narrator") if use_voice_cloning else None
+
+                        if ref_clip:
+                            audio_buffer = await generate_audio_qwen3tts_clone_with_retry(
+                                httpx_client,
+                                QWEN3_TTS_CLONE_BASE_URL,
+                                QWEN3_TTS_CLONE_API_KEY,
+                                QWEN3_TTS_CLONE_MODEL_NAME,
+                                text_to_speak,
+                                ref_clip["base64"],
+                                ref_clip["ref_text"],
+                                language=QWEN3_TTS_LANGUAGE,
+                                max_new_tokens=QWEN3_TTS_MAX_NEW_TOKENS,
+                            )
+                        else:
+                            audio_buffer = await generate_audio_qwen3tts_with_retry(
+                                httpx_client,
+                                TTS_BASE_URL,
+                                TTS_API_KEY,
+                                QWEN3_TTS_MODEL_NAME,
+                                text_to_speak,
+                                voice_to_speak_in,
+                                language=QWEN3_TTS_LANGUAGE,
+                                max_new_tokens=QWEN3_TTS_MAX_NEW_TOKENS,
+                            )
+                    else:
+                        audio_buffer = await generate_audio_with_retry(
+                            async_openai_client,
+                            TTS_MODEL,
+                            text_to_speak,
+                            voice_to_speak_in
+                        )
+
                     with open(temp_path, "wb") as temp_wav:
                         temp_wav.write(audio_buffer)
-                    
-                    # Load as AudioSegment and add to combined audio
+
                     part_segment = AudioSegment.from_wav(temp_path)
                     combined_audio += part_segment
-                    
+
                 except Exception as e:
-                    # Log the error for debugging
                     print(f"Warning: Failed to generate audio for text: '{text_to_speak[:50]}...' - Error: {str(e)}")
-                    # Skip this part and continue with next part
-                    
+
                 finally:
-                    # Always clean up temp file
                     if os.path.exists(temp_path):
                         os.unlink(temp_path)
-            
-            # Check if we have any audio content before exporting
+
             if len(combined_audio) == 0:
-                # If no audio was generated for this line, skip it entirely
                 progress_bar.update(1)
                 progress_counter += 1
                 return None
-            
-            # Write this line's audio to a temporary file
+
             line_audio_path = os.path.join(temp_line_audio_dir, f"line_{line_index:06d}.wav")
             combined_audio.export(line_audio_path, format="wav")
-            
-            # Update progress bar
+
             progress_bar.update(1)
             progress_counter += 1
-            
+
             return {
                 "index": line_index,
                 "is_chapter_heading": check_if_chapter_heading(line),
                 "line": line,
             }
 
-    # Create tasks and store them with their index for result collection
     tasks = []
     task_to_index = {}
     for i, line in enumerate(lines):
         task = asyncio.create_task(process_single_line(i, line))
         tasks.append(task)
         task_to_index[task] = i
-    
-    # Initialize results_all list
+
     results_all = [None] * len(lines)
-    
-    # Process tasks with progress updates
+
     last_reported = -1
     while tasks:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        
-        # Store results as tasks complete
+
         for completed_task in done:
             idx = task_to_index[completed_task]
             results_all[idx] = completed_task.result()
-        
+
         tasks = list(pending)
-        
-        # Only yield if the counter has changed
+
         if progress_counter > last_reported:
             last_reported = progress_counter
             percent = (progress_counter / total_size) * 100
             yield f"Generating audiobook. Progress: {percent:.1f}%"
-    
-    # All tasks have completed at this point and results_all is populated
-    results = [r for r in results_all if r is not None]  # Filter out empty lines
-    
-    progress_bar.close()
-    
-    # Filter out empty lines (same as in your original code)
+
     results = [r for r in results_all if r is not None]
-    
+    progress_bar.close()
+
     yield "Completed generating audio for all lines"
 
     # Second pass: Organize by chapters
@@ -435,51 +591,33 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
     chapter_organization_bar.close()
     yield "Organizing audio by chapters complete"
     
-    # Third pass: Concatenate audio files for each chapter in order
-    chapter_assembly_bar = tqdm(total=len(chapter_files), unit="chapter", desc="Assembling Chapters")
-    
-    for chapter_file in chapter_files:
-        # Use FFmpeg-based assembly instead of PyDub for memory efficiency
-        assemble_chapter_with_ffmpeg(
-            chapter_file, 
-            chapter_line_map[chapter_file], 
-            temp_line_audio_dir, 
-            temp_audio_dir
-        )
-        
-        chapter_assembly_bar.update(1)
-        yield f"Assembled chapter: {chapter_file}"
-    
-    chapter_assembly_bar.close()
-    yield "Completed assembling all chapters"
-    
-    # Post-processing steps
-    post_processing_bar = tqdm(total=len(chapter_files)*2, unit="task", desc="Post Processing")
-    
-    # Add silence to each chapter file using FFmpeg
-    for chapter_file in chapter_files:
-        chapter_path = os.path.join(temp_audio_dir, chapter_file)
-        
-        # Use FFmpeg-based silence addition instead of PyDub for memory efficiency
-        add_silence_to_chapter_with_ffmpeg(chapter_path, 1000)  # 1 second silence
-        
-        post_processing_bar.update(1)
-        yield f"Added silence to chapter: {chapter_file}"
+    # Third pass: Assemble, add silence, and convert each chapter in parallel
+    cpu_count = os.cpu_count() or 4
+    chapter_sem = asyncio.Semaphore(min(cpu_count, len(chapter_files)))
+    chapter_bar = tqdm(total=len(chapter_files), unit="chapter", desc="Processing Chapters")
 
-    m4a_chapter_files = []
+    async def _process_chapter(ch_file):
+        async with chapter_sem:
+            await asyncio.to_thread(
+                assemble_chapter_with_ffmpeg,
+                ch_file, chapter_line_map[ch_file],
+                temp_line_audio_dir, temp_audio_dir,
+                INTER_LINE_SILENCE_MS,
+            )
+            ch_path = os.path.join(temp_audio_dir, ch_file)
+            await asyncio.to_thread(add_silence_to_chapter_with_ffmpeg, ch_path, 1000)
+            ch_name = ch_file.split('.')[0]
+            await asyncio.to_thread(convert_audio_file_formats, "wav", "m4a", temp_audio_dir, ch_name)
+            chapter_bar.update(1)
+            return f"{ch_name}.m4a"
 
-    # Convert all chapter files to M4A format
-    for chapter_file in chapter_files:
-        chapter_name = chapter_file.split('.')[0]
-        m4a_chapter_files.append(f"{chapter_name}.m4a")
-        # Convert WAV to M4A for better compatibility with timestamps and metadata
-        convert_audio_file_formats("wav", "m4a", temp_audio_dir, chapter_name)
-        post_processing_bar.update(1)
-        yield f"Converted chapter to M4A: {chapter_name}"
-    
-    post_processing_bar.close()
-    
-    # Clean up temp line audio files
+    m4a_chapter_files = list(await asyncio.gather(
+        *[_process_chapter(cf) for cf in chapter_files]
+    ))
+
+    chapter_bar.close()
+    yield f"Processed all {len(chapter_files)} chapters (assemble + silence + convert)"
+
     shutil.rmtree(temp_line_audio_dir)
     yield "Cleaned up temporary files"
 
@@ -531,28 +669,16 @@ def apply_emotion_tags_to_multi_voice_data(json_data_array):
     except Exception as e:
         return False, json_data_array, f"Error applying emotion tags: {str(e)}"
 
-async def generate_audio_with_multiple_voices(output_format, narrator_gender, generate_m4b_audiobook_file=False, book_path="", add_emotion_tags=False):
-    # Path to the JSONL file containing speaker-attributed lines
+async def generate_audio_with_multiple_voices(output_format, narrator_gender, generate_m4b_audiobook_file=False, book_path="", add_emotion_tags=False, narrator_voice_name: str | None = None):
     """
-    Generate an audiobook in the specified format using multiple voices for each line
-
-    Uses the provided JSONL file to map speaker names to voices. The JSONL file should contain
-    entries with the following format:
-    {
-        "line": <string>,
-        "speaker": <string>
-    }
-
-    The function will generate audio for each line independently and then concatenate the audio
-    files for each chapter in order. The final audiobook will be saved in the "generated_audiobooks"
-    directory with the name "audiobook.<format>".
+    Generate an audiobook in the specified format using multiple voices for each line.
 
     :param output_format: The desired format of the final audiobook (e.g. "m4a", "mp3")
     :param narrator_gender: The gender of the narrator voice (e.g. "male", "female")
-    :param generate_m4b_audiobook_file: Whether to generate an M4B audiobook file instead of a standard
-    M4A file
-    :param book_path: The path to the book file (required for generating an M4B audiobook file)
-    :param add_emotion_tags: Whether to use pre-applied emotion tags in the audiobook. Defaults to False.
+    :param generate_m4b_audiobook_file: Whether to generate an M4B audiobook file
+    :param book_path: The path to the book file (required for M4B)
+    :param add_emotion_tags: Whether to use pre-applied emotion tags. Defaults to False.
+    :param narrator_voice_name: Name of a narrator voice from narrator_voices/ directory. Defaults to None.
     """
     
     # Early validation for M4B generation
@@ -618,7 +744,18 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
     # Get narrator voice using the new voice mapping system
     narrator_voice = find_voice_for_gender_score("narrator", character_gender_map, TTS_MODEL, narrator_gender)
     yield "Loaded voice mappings and selected narrator voice"
-    
+
+    # Load reference clips for voice cloning (qwen3-tts only)
+    character_ref_clips = {}
+    use_voice_cloning = False
+    if TTS_MODEL == "qwen3-tts":
+        character_ref_clips = load_reference_clips(narrator_voice_name=narrator_voice_name)
+        if character_ref_clips:
+            use_voice_cloning = True
+            yield f"Loaded {len(character_ref_clips)} reference clips for voice cloning (using Base model)"
+        else:
+            yield "No reference clips found. Using VoiceDesign mode (voices may vary per line)."
+
     # Setup directories
     temp_audio_dir = "temp_audio"
     temp_line_audio_dir = os.path.join(temp_audio_dir, "line_segments")
@@ -628,25 +765,19 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
     os.makedirs(temp_audio_dir, exist_ok=True)
     os.makedirs(temp_line_audio_dir, exist_ok=True)
     yield "Set up temporary directories for audio processing"
-    
-    # Batch processing parameters
-    semaphore = asyncio.Semaphore(TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE)
-    
+
     # Initial setup for chapters
     chapter_index = 1
     current_chapter_audio = f"Introduction.wav"
     chapter_files = []
-    
+
     # First pass: Generate audio for each line independently
-    # and track chapter organization
-    chapter_line_map = {}  # Maps chapters to their line indices
-
-    progress_counter = 0
-    
-    # For tracking progress with tqdm in an async context
     total_lines = len(json_data_array)
-    progress_bar = tqdm(total=total_lines, unit="line", desc="Audio Generation Progress")
+    chapter_line_map = {}
 
+    semaphore = asyncio.Semaphore(TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE)
+    progress_counter = 0
+    progress_bar = tqdm(total=total_lines, unit="line", desc="Audio Generation Progress")
     yield "Generating audio..."
 
     async def process_single_line(line_index, doc):
@@ -662,13 +793,9 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
 
             speaker = doc["speaker"]
             speaker_voice = find_voice_for_gender_score(speaker, character_gender_map, TTS_MODEL, narrator_gender)
-            
-            # Split the line into annotated parts
             annotated_parts = split_and_annotate_text(line)
-            
-            # Create combined audio using PyDub for seamless concatenation
             combined_audio = AudioSegment.empty()
-            
+
             for part in annotated_parts:
                 text_to_speak = part["text"].strip()
 
@@ -676,100 +803,110 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
                     continue
 
                 voice_to_speak_in = narrator_voice if part["type"] == "narration" else speaker_voice
-
-                # strip all double quotes and backslashes from the text to speak
                 text_to_speak = text_to_speak.replace('"', '').replace('\\', '')
-                
-                # Create temporary file for this part
+
                 temp_file = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
                 temp_path = temp_file.name
                 temp_file.close()
-                
+
                 try:
-                    # Generate audio for the part using retry mechanism
-                    audio_buffer = await generate_audio_with_retry(
-                        async_openai_client, 
-                        TTS_MODEL,
-                        text_to_speak, 
-                        voice_to_speak_in
-                    )
-                    
-                    # Write part audio to temp file
+                    if TTS_MODEL == "qwen3-tts":
+                        clip_key = "narrator" if part["type"] == "narration" else speaker.lower()
+                        ref_clip = character_ref_clips.get(clip_key) if use_voice_cloning else None
+                        # Unattributed / clip-less speakers fall back to the
+                        # neutral default clip (Base server) instead of the
+                        # VoiceDesign model, which is not served during Step 4.
+                        if use_voice_cloning and not ref_clip:
+                            ref_clip = character_ref_clips.get(DEFAULT_CLIP_KEY)
+
+                        if ref_clip:
+                            audio_buffer = await generate_audio_qwen3tts_clone_with_retry(
+                                httpx_client,
+                                QWEN3_TTS_CLONE_BASE_URL,
+                                QWEN3_TTS_CLONE_API_KEY,
+                                QWEN3_TTS_CLONE_MODEL_NAME,
+                                text_to_speak,
+                                ref_clip["base64"],
+                                ref_clip["ref_text"],
+                                language=QWEN3_TTS_LANGUAGE,
+                                max_new_tokens=QWEN3_TTS_MAX_NEW_TOKENS,
+                            )
+                        else:
+                            audio_buffer = await generate_audio_qwen3tts_with_retry(
+                                httpx_client,
+                                TTS_BASE_URL,
+                                TTS_API_KEY,
+                                QWEN3_TTS_MODEL_NAME,
+                                text_to_speak,
+                                voice_to_speak_in,
+                                language=QWEN3_TTS_LANGUAGE,
+                                max_new_tokens=QWEN3_TTS_MAX_NEW_TOKENS,
+                            )
+                    else:
+                        audio_buffer = await generate_audio_with_retry(
+                            async_openai_client,
+                            TTS_MODEL,
+                            text_to_speak,
+                            voice_to_speak_in
+                        )
+
                     with open(temp_path, "wb") as temp_wav:
                         temp_wav.write(audio_buffer)
-                    
-                    # Load as AudioSegment and add to combined audio
+
                     part_segment = AudioSegment.from_wav(temp_path)
                     combined_audio += part_segment
-                    
+
                 except Exception as e:
-                    # Log the error for debugging
                     print(f"Warning: Failed to generate audio for text: '{text_to_speak[:50]}...' - Error: {str(e)}")
-                    # Skip this part and continue with next part
-                    
+
                 finally:
-                    # Always clean up temp file
                     if os.path.exists(temp_path):
                         os.unlink(temp_path)
-            
-            # Check if we have any audio content before exporting
+
             if len(combined_audio) == 0:
-                # If no audio was generated for this line, skip it entirely
                 progress_bar.update(1)
                 progress_counter += 1
                 return None
-            
-            # Write this line's audio to a temporary file
+
             line_audio_path = os.path.join(temp_line_audio_dir, f"line_{line_index:06d}.wav")
             combined_audio.export(line_audio_path, format="wav")
-            
-            # Update progress bar
+
             progress_bar.update(1)
             progress_counter += 1
-            
+
             return {
                 "index": line_index,
                 "is_chapter_heading": check_if_chapter_heading(line),
-                "line": line
+                "line": line,
             }
-    
-    # Create tasks and store them with their index for result collection
+
     tasks = []
     task_to_index = {}
     for i, doc in enumerate(json_data_array):
         task = asyncio.create_task(process_single_line(i, doc))
         tasks.append(task)
         task_to_index[task] = i
-    
-    # Initialize results_all list
+
     results_all = [None] * len(json_data_array)
-    
-    # Process tasks with progress updates
+
     last_reported = -1
     while tasks:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        
-        # Store results as tasks complete
+
         for completed_task in done:
             idx = task_to_index[completed_task]
             results_all[idx] = completed_task.result()
-        
+
         tasks = list(pending)
-        
-        # Only yield if the counter has changed
+
         if progress_counter > last_reported:
             last_reported = progress_counter
             percent = (progress_counter / total_lines) * 100
             yield f"Generating audiobook. Progress: {percent:.1f}%"
-    
-    # All tasks have completed at this point and results_all is populated
-    results = [r for r in results_all if r is not None]  # Filter out empty lines
-    
-    progress_bar.close()
-    
-    # Filter out empty lines (same as in your original code)
+
     results = [r for r in results_all if r is not None]
-    
+    progress_bar.close()
+
     yield "Completed generating audio for all lines"
     
     # Second pass: Organize by chapters
@@ -793,54 +930,35 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
     chapter_organization_bar.close()
     yield f"Organized {len(results)} lines into {len(chapter_files)} chapters"
     
-    # Third pass: Concatenate audio files for each chapter in order
-    chapter_assembly_bar = tqdm(total=len(chapter_files), unit="chapter", desc="Assembling Chapters")
-    
-    for chapter_file in chapter_files:
-        # Use FFmpeg-based assembly instead of PyDub for memory efficiency
-        assemble_chapter_with_ffmpeg(
-            chapter_file, 
-            chapter_line_map[chapter_file], 
-            temp_line_audio_dir, 
-            temp_audio_dir
-        )
-        
-        chapter_assembly_bar.update(1)
-        yield f"Assembled chapter: {chapter_file}"
-    
-    chapter_assembly_bar.close()
-    yield "Completed assembling all chapters"
-    
-    # Post-processing steps
-    post_processing_bar = tqdm(total=len(chapter_files)*2, unit="task", desc="Post Processing")
-    
-    # Add silence to each chapter file using FFmpeg
-    for chapter_file in chapter_files:
-        chapter_path = os.path.join(temp_audio_dir, chapter_file)
-        
-        # Use FFmpeg-based silence addition instead of PyDub for memory efficiency
-        add_silence_to_chapter_with_ffmpeg(chapter_path, 1000)  # 1 second silence
-        
-        post_processing_bar.update(1)
-        yield f"Added silence to chapter: {chapter_file}"
+    # Third pass: Assemble, add silence, and convert each chapter in parallel
+    cpu_count = os.cpu_count() or 4
+    chapter_sem = asyncio.Semaphore(min(cpu_count, len(chapter_files)))
+    chapter_bar = tqdm(total=len(chapter_files), unit="chapter", desc="Processing Chapters")
 
-    m4a_chapter_files = []
+    async def _process_chapter(ch_file):
+        async with chapter_sem:
+            await asyncio.to_thread(
+                assemble_chapter_with_ffmpeg,
+                ch_file, chapter_line_map[ch_file],
+                temp_line_audio_dir, temp_audio_dir,
+                INTER_LINE_SILENCE_MS,
+            )
+            ch_path = os.path.join(temp_audio_dir, ch_file)
+            await asyncio.to_thread(add_silence_to_chapter_with_ffmpeg, ch_path, 1000)
+            ch_name = ch_file.split('.')[0]
+            await asyncio.to_thread(convert_audio_file_formats, "wav", "m4a", temp_audio_dir, ch_name)
+            chapter_bar.update(1)
+            return f"{ch_name}.m4a"
 
-    # Convert all chapter files to M4A format
-    for chapter_file in chapter_files:
-        chapter_name = chapter_file.split('.')[0]
-        m4a_chapter_files.append(f"{chapter_name}.m4a")
-        # Convert WAV to M4A for better compatibility with timestamps and metadata
-        convert_audio_file_formats("wav", "m4a", temp_audio_dir, chapter_name)
-        post_processing_bar.update(1)
-        yield f"Converted chapter to M4A: {chapter_name}"
-    
-    post_processing_bar.close()
-    
-    # Clean up temp line audio files
-    yield "Cleaning up temporary files"
+    m4a_chapter_files = list(await asyncio.gather(
+        *[_process_chapter(cf) for cf in chapter_files]
+    ))
+
+    chapter_bar.close()
+    yield f"Processed all {len(chapter_files)} chapters (assemble + silence + convert)"
+
     shutil.rmtree(temp_line_audio_dir)
-    yield "Temporary files cleanup complete"
+    yield "Cleaned up temporary files"
 
     if generate_m4b_audiobook_file:
         # Merge all chapter files into a final m4b audiobook
@@ -854,8 +972,8 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
         convert_audio_file_formats("m4a", output_format, "generated_audiobooks", "audiobook")
         yield f"Audiobook in {output_format} format created successfully"
 
-async def process_audiobook_generation(voice_option, narrator_gender, output_format, book_path, add_emotion_tags=False):
-    is_audio_generator_api_up, message = await check_if_audio_generator_api_is_up(async_openai_client)
+async def process_audiobook_generation(voice_option, narrator_gender, output_format, book_path, add_emotion_tags=False, narrator_voice_name: str | None = None):
+    is_audio_generator_api_up, message = await check_if_audio_generator_api_is_up(async_openai_client, httpx_client)
 
     if not is_audio_generator_api_up:
         raise Exception(message)
@@ -869,12 +987,12 @@ async def process_audiobook_generation(voice_option, narrator_gender, output_for
         if voice_option == "Single Voice":
             yield "\n🎧 Generating audiobook with a **single voice**..."
             await asyncio.sleep(1)
-            async for line in generate_audio_with_single_voice(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags):
+            async for line in generate_audio_with_single_voice(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
                 yield line
         elif voice_option == "Multi-Voice":
             yield "\n🎭 Generating audiobook with **multiple voices**..."
             await asyncio.sleep(1)
-            async for line in generate_audio_with_multiple_voices(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags):
+            async for line in generate_audio_with_multiple_voices(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
                 yield line
 
         yield f"\n🎧 Audiobook is generated ! You can now download it in the Download section below. Click on the blue download link next to the file name."
@@ -979,6 +1097,19 @@ async def main():
         print("\n⚠️ Invalid narrator gender! Please choose from the give options")
         return
 
+    # Prompt user for narrator voice selection (qwen3-tts voice cloning)
+    narrator_voice_name = None
+    if TTS_MODEL == "qwen3-tts":
+        available_voices = scan_narrator_voices()
+        if available_voices:
+            print("\n🎤 **Available Narrator Voices (for voice cloning):**")
+            for i, v in enumerate(available_voices, 1):
+                print(f"   {i}. {v}")
+            choice = input("🔹 Enter the number of the narrator voice to use (or press Enter to skip): ").strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(available_voices):
+                narrator_voice_name = available_voices[int(choice) - 1]
+                print(f"✅ Selected narrator voice: {narrator_voice_name}")
+
     # Prompt user for emotion tags option if using Orpheus TTS
     add_emotion_tags = False
     if TTS_MODEL.lower() == "orpheus":
@@ -999,11 +1130,11 @@ async def main():
 
     if voice_option == "1":
         print("\n🎧 Generating audiobook with a **single voice**...")
-        async for line in generate_audio_with_single_voice(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags):
+        async for line in generate_audio_with_single_voice(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
             print(line)
     elif voice_option == "2":
         print("\n🎭 Generating audiobook with **multiple voices**...")
-        async for line in generate_audio_with_multiple_voices(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags):
+        async for line in generate_audio_with_multiple_voices(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
             print(line)
     else:
         print("\n⚠️ Invalid option! Please restart and enter either **1** or **2**.")

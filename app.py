@@ -18,15 +18,24 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import gradio as gr
 import os
+import shutil
 import traceback
+from datetime import datetime
 from fastapi import FastAPI
 from book_to_txt import process_book_and_extract_text, save_book
-from identify_characters_and_output_book_to_jsonl import process_book_and_identify_characters
-from generate_audiobook import process_audiobook_generation, validate_book_for_m4b_generation, sanitize_filename
+from identify_characters_and_output_book_to_jsonl import process_book_and_identify_characters, model_name
+from utils.character_extraction_llm import flush_pass2_checkpoint, get_char_id_checkpoint_summary
+from generate_audiobook import process_audiobook_generation, validate_book_for_m4b_generation, sanitize_filename, scan_narrator_voices, save_narrator_voice
 from add_emotion_tags import process_emotion_tags
+from generate_voice_designs import process_voice_designs
+from utils.reference_clip_generation import generate_reference_clips
 from dotenv import load_dotenv
+from utils.background_task_runner import PipelineTaskRunner
+from utils.llm_settings import TTS_MODEL, TTS_BASE_URL
 
 load_dotenv()
+
+runner = PipelineTaskRunner()
 
 css = """
 .step-heading {font-size: 1.2rem; font-weight: bold; margin-bottom: 0.5rem}
@@ -34,24 +43,53 @@ css = """
 
 app = FastAPI()
 
+UPLOADED_BOOKS_DIR = "uploaded_books"
+
+
+def load_persisted_book():
+    """On page load, restore the previously uploaded book file and title."""
+    book_info = runner.get_metadata("book_info")
+    path = book_info.get("path")
+    title = book_info.get("title", "")
+    if path and os.path.exists(path):
+        return path, title
+    return None, ""
+
+
 def validate_book_upload(book_file, book_title):
     """Validate book upload and return a notification"""
     if book_file is None:
         return gr.Warning("Please upload a book file first.")
-    
+
+    book_path = book_file if isinstance(book_file, str) else str(book_file)
+
     if not book_title:
-        book_title = os.path.splitext(os.path.basename(book_file.name))[0]
+        book_title = os.path.splitext(os.path.basename(book_path))[0]
 
     book_title = sanitize_filename(book_title)
-    
+
+    os.makedirs(UPLOADED_BOOKS_DIR, exist_ok=True)
+    dest = os.path.join(UPLOADED_BOOKS_DIR, os.path.basename(book_path))
+    if os.path.abspath(book_path) != os.path.abspath(dest):
+        shutil.copy2(book_path, dest)
+    runner.store_metadata("book_info", {
+        "path": dest,
+        "title": book_title,
+        "filename": os.path.basename(book_path),
+    })
+
     yield book_title
     return gr.Info(f"Book '{book_title}' ready for processing.", duration=5)
 
 def text_extraction_wrapper(book_file, text_decoding_option):
     """Wrapper for text extraction with validation and progress updates"""
     if book_file is None:
-        yield None
-        return gr.Warning("Please upload a book file and enter a title first.")
+        book_info = runner.get_metadata("book_info")
+        if book_info.get("path") and os.path.exists(book_info["path"]):
+            book_file = book_info["path"]
+        else:
+            yield None
+            return gr.Warning("Please upload a book file and enter a title first.")
     
     try:
         last_output = None
@@ -88,138 +126,337 @@ def save_book_wrapper(text_content):
         traceback.print_exc()
         return gr.Warning(f"Error saving book: {str(e)}")
 
-async def identify_characters_wrapper():
-    """Wrapper for character identification with validation and progress updates"""
+async def start_character_identification(mode: str = "fresh"):
+    """Start character identification as a background task.
+
+    mode: "fresh" clears any existing checkpoint and runs from scratch;
+          "resume" continues from the last verified checkpoint, re-verified
+          here at click time so a stale or corrupt checkpoint fails with a
+          clear error instead of starting a bogus run.
+    """
+    if runner.has_live_task("character_identification"):
+        raise gr.Error("Character identification is already in progress.")
+
+    if mode == "resume":
+        summary = get_char_id_checkpoint_summary(model_name)
+        if not summary or not summary["resumable"]:
+            reason = (summary or {}).get("reason") or "no resumable checkpoint exists"
+            raise gr.Error(f"Nothing to resume: {reason}")
+
+    runner.mark_step_starting("character_identification")
+    yield "[Running] Starting..."
 
     try:
-        last_output = None
-        # Pass through all yield values from the original function
-        async for output in process_book_and_identify_characters():
-            last_output = output
-            yield output  # Yield each progress update
-        
-        # Final yield with success notification
-        yield gr.Info("Character identification complete! You can now add emotion tags or proceed to audiobook generation.", duration=5)
-        yield last_output
-        return
+        async_gen = process_book_and_identify_characters(force_fresh=(mode != "resume"))
+        runner.start_async_generator_task("character_identification", async_gen)
+        yield "[Running] Task started in background."
     except Exception as e:
-        print(e)
         traceback.print_exc()
-        yield gr.Warning(f"Error identifying characters: {str(e)}")
-        yield None
-        return
+        runner.mark_step_failed("character_identification", str(e))
+        raise gr.Error(f"Failed to start character identification: {e}")
 
-async def add_emotion_tags_wrapper(characters_identified_state):
-    """Wrapper for emotion tags processing with validation and progress updates"""
+# Gradio binds the callable directly and only streams an async generator it can
+# see. A `lambda: start_character_identification(...)` hides the generator inside
+# the lambda, so Gradio displays the generator object instead of draining it.
+# These thin wrappers ARE the generators Gradio binds, with the mode fixed.
+async def start_character_identification_fresh():
+    async for update in start_character_identification("fresh"):
+        yield update
 
-    # Check if TTS engine supports emotion tags
-    current_tts_engine = os.environ.get("TTS_MODEL", "kokoro").lower()
+async def start_character_identification_resume():
+    async for update in start_character_identification("resume"):
+        yield update
+
+async def start_emotion_tags():
+    """Start emotion tag processing as a background task (Orpheus only)."""
+    current_tts_engine = TTS_MODEL.lower()
     if current_tts_engine != "orpheus":
-        yield gr.Warning(f"Emotion tags are only supported with Orpheus TTS engine. Current engine: {current_tts_engine}")
-        yield None
-        return
+        raise gr.Error(f"Emotion tags are only supported with Orpheus TTS engine. Current engine: {current_tts_engine}")
+
+    if not runner.is_step_completed("character_identification"):
+        raise gr.Error("Please complete character identification first (Step 3).")
+
+    if runner.has_live_task("emotion_tags"):
+        raise gr.Error("Emotion tag processing is already in progress.")
+
+    runner.mark_step_starting("emotion_tags")
+    yield "[Running] Starting..."
 
     try:
-        last_output = None
-        # Use the unified emotion tags processing function (voice-agnostic)
-        async for output in process_emotion_tags(characters_identified_state):
-            last_output = output
+        async_gen = process_emotion_tags(True)
+        runner.start_async_generator_task("emotion_tags", async_gen)
+        yield "[Running] Task started in background."
+    except Exception as e:
+        traceback.print_exc()
+        runner.mark_step_failed("emotion_tags", str(e))
+        raise gr.Error(f"Failed to start emotion tag processing: {e}")
+
+async def start_voice_designs():
+    """Start voice design generation as a background task (Qwen3-TTS only)."""
+    current_tts_engine = TTS_MODEL.lower()
+    if current_tts_engine != "qwen3-tts":
+        raise gr.Error(f"Voice design is only needed for Qwen3-TTS engine. Current engine: {current_tts_engine}")
+
+    if not runner.is_step_completed("character_identification"):
+        raise gr.Error("Please complete character identification first (Step 3).")
+
+    if runner.has_live_task("voice_design"):
+        raise gr.Error("Voice design generation is already in progress.")
+
+    runner.mark_step_starting("voice_design")
+    yield "[Running] Starting..."
+
+    try:
+        async_gen = process_voice_designs()
+        runner.start_async_generator_task("voice_design", async_gen)
+        yield "[Running] Task started in background."
+    except Exception as e:
+        traceback.print_exc()
+        runner.mark_step_failed("voice_design", str(e))
+        raise gr.Error(f"Failed to start voice design generation: {e}")
+
+async def start_reference_clips():
+    """Start reference clip generation as a background task (Qwen3-TTS only)."""
+    current_tts_engine = TTS_MODEL.lower()
+    if current_tts_engine != "qwen3-tts":
+        raise gr.Error(f"Reference clips are only needed for Qwen3-TTS engine. Current engine: {current_tts_engine}")
+
+    if not runner.is_step_completed("voice_design"):
+        raise gr.Error("Please complete voice design generation first (Step 3.5).")
+
+    if runner.has_live_task("reference_clips"):
+        raise gr.Error("Reference clip generation is already in progress.")
+
+    runner.mark_step_starting("reference_clips")
+    yield "[Running] Starting..."
+
+    try:
+        async_gen = generate_reference_clips()
+        runner.start_async_generator_task("reference_clips", async_gen)
+        yield "[Running] Task started in background."
+    except Exception as e:
+        traceback.print_exc()
+        runner.mark_step_failed("reference_clips", str(e))
+        raise gr.Error(f"Failed to start reference clip generation: {e}")
+
+
+def save_narrator_voice_wrapper(voice_name, audio_file, ref_text):
+    """Save an uploaded narrator voice and refresh the dropdown choices."""
+    if not voice_name or not voice_name.strip():
+        gr.Warning("Please enter a voice/speaker name.")
+        return gr.update()
+    if audio_file is None:
+        gr.Warning("Please upload a WAV audio file.")
+        return gr.update()
+    if not ref_text or not ref_text.strip():
+        gr.Warning("Please enter the reference text (transcription of the audio).")
+        return gr.update()
+
+    try:
+        saved_name = save_narrator_voice(voice_name.strip(), audio_file, ref_text.strip())
+        updated_choices = scan_narrator_voices()
+        gr.Info(f"Narrator voice '{saved_name}' saved successfully!", duration=5)
+        return gr.update(choices=updated_choices, value=saved_name)
+    except Exception as e:
+        gr.Warning(f"Error saving narrator voice: {e}")
+        return gr.update()
+
+
+def refresh_narrator_voices_wrapper():
+    """Rescan narrator_voices/ directory and update dropdown choices."""
+    choices = scan_narrator_voices()
+    return gr.update(choices=choices)
+
+
+async def start_audiobook_generation(voice_type, narrator_gender, output_format, book_file, book_title, narrator_voice_name):
+    """Start audiobook generation as a background task."""
+    book_info = runner.get_metadata("book_info")
+    if book_file is None:
+        if book_info.get("path") and os.path.exists(book_info["path"]):
+            book_file = book_info["path"]
+        else:
+            raise gr.Error("Please upload a book file first.")
+
+    if not book_title or not book_title.strip():
+        book_title = book_info.get("title", "")
+    if not book_title or not book_title.strip():
+        book_path = book_file if isinstance(book_file, str) else str(book_file)
+        book_title = sanitize_filename(os.path.splitext(os.path.basename(book_path))[0])
+    if not book_title or not book_title.strip():
+        book_title = "audiobook"
+
+    if not voice_type or not output_format:
+        raise gr.Error("Please select voice type and output format.")
+
+    if runner.has_live_task("audiobook_generation"):
+        raise gr.Error("Audiobook generation is already in progress.")
+
+    if output_format == "M4B (Chapters & Cover)":
+        is_valid, error_message, metadata = validate_book_for_m4b_generation(book_file)
+        if not is_valid:
+            raise gr.Error(f"Book validation failed: {error_message}")
+
+    runner.mark_step_starting("audiobook_generation")
+    yield "[Running] Starting..."
+
+    add_emotion_tags = runner.is_step_completed("emotion_tags")
+    effective_voice = narrator_voice_name if narrator_voice_name else None
+
+    async def _pipeline_with_rename():
+        async for output in process_audiobook_generation(
+            voice_type, narrator_gender, output_format, book_file,
+            add_emotion_tags, narrator_voice_name=effective_voice,
+        ):
             yield output
 
-        # Final yield with success notification
-        yield gr.Info("Emotion tags added successfully! You can now generate the audiobook.", duration=5)
-        yield last_output
-        return
-    except Exception as e:
-        print(e)
-        traceback.print_exc()
-        yield gr.Warning(f"Error adding emotion tags: {str(e)}")
-        yield None
-        return
+        generate_m4b = output_format == "M4B (Chapters & Cover)"
+        file_extension = "m4b" if generate_m4b else output_format.lower()
+        src = os.path.join("generated_audiobooks", f"audiobook.{file_extension}")
+        dst = os.path.join("generated_audiobooks", f"{book_title}.{file_extension}")
+        if os.path.exists(src):
+            os.rename(src, dst)
+            runner.set_result_data("audiobook_generation", {"audiobook_path": dst})
+        yield f"Audiobook saved as {book_title}.{file_extension}"
 
-async def generate_audiobook_wrapper(voice_type, narrator_gender, output_format, book_file, emotion_tags_processed_state, book_title):
-    """Wrapper for audiobook generation with validation and progress updates"""
-    if book_file is None:
-        yield gr.Warning("Please upload a book file first."), None
-        yield None, None
-        return
-    if not voice_type or not output_format:
-        yield gr.Warning("Please select voice type and output format."), None
-        yield None, None
-        return
-    
-    # Early validation for M4B format
-    if output_format == "M4B (Chapters & Cover)":
-        yield gr.Info("Validating book file for M4B audiobook generation..."), None
-        is_valid, error_message, metadata = validate_book_for_m4b_generation(book_file)
-        
-        if not is_valid:
-            yield gr.Warning(f"❌ Book validation failed: {error_message}"), None
-            yield None, None
-            return
-            
-        yield gr.Info(f"✅ Book validation successful! Title: {metadata.get('Title', 'Unknown')}, Author: {metadata.get('Author(s)', 'Unknown')}"), None
-    
-    # Use session state to determine if emotion tags should be used
-    add_emotion_tags = emotion_tags_processed_state
-    
-    if add_emotion_tags:
-        yield gr.Info("🎭 Using emotion tags (processed in current session)"), None
-    else:
-        yield gr.Info("📖 Using standard narration"), None
-    
     try:
-        last_output = None
-        audiobook_path = None
-        # Pass through all yield values from the original function
-        async for output in process_audiobook_generation(voice_type, narrator_gender, output_format, book_file, add_emotion_tags):
-            last_output = output
-            yield output, None  # Yield each progress update without file path
-        
-        # Get the correct file extension based on the output format
-        generate_m4b_audiobook_file = True if output_format == "M4B (Chapters & Cover)" else False
-        file_extension = "m4b" if generate_m4b_audiobook_file else output_format.lower()
-        
-        # Set the audiobook file path according to the provided information
-        audiobook_path = os.path.join("generated_audiobooks", f"audiobook.{file_extension}")
-
-        # Rename the audiobook file to the book title
-        os.rename(audiobook_path, os.path.join("generated_audiobooks", f"{book_title}.{file_extension}"))
-        audiobook_path = os.path.join("generated_audiobooks", f"{book_title}.{file_extension}")
-        
-        # Final yield with success notification and file path
-        yield gr.Info(f"Audiobook generated successfully in {output_format} format! You can now download it in the Download section. Click on the blue download link next to the file name.", duration=10), None
-        yield last_output, audiobook_path
-        return
+        runner.start_async_generator_task("audiobook_generation", _pipeline_with_rename())
+        yield "[Running] Task started in background."
     except Exception as e:
-        print(e)
         traceback.print_exc()
-        yield gr.Warning(f"Error generating audiobook: {str(e)}"), None
-        yield None, None
-        return
+        runner.mark_step_failed("audiobook_generation", str(e))
+        raise gr.Error(f"Failed to start audiobook generation: {e}")
 
-def update_emotion_tags_status_and_state():
-    """Update the emotion tags status display and set session state after processing"""
-    # Return both the updated status display and set session state to True
-    return gr.update(value="✅ Emotion tags processed - will be used in audiobook"), True
+def _fmt_timestamp(ts):
+    """Format a unix timestamp into a human-readable string."""
+    if ts is None:
+        return ""
+    return datetime.fromtimestamp(ts).strftime("%b %d, %I:%M:%S %p")
 
-def update_characters_identified_state():
-    """Set characters_identified state to True after character identification"""
-    return True
 
-with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
+def _format_step(state: dict, step_id: str) -> str:
+    """Render one step's status/progress text for the progress textboxes."""
+    s = state.get(step_id, {})
+    status = s.get("status", "pending")
+    progress = s.get("progress", "")
+    error = s.get("error")
+    started_at = s.get("started_at")
+    completed_at = s.get("completed_at")
+    if status == "pending":
+        return ""
+    elif status == "running":
+        ts = f"\n(Started: {_fmt_timestamp(started_at)})" if started_at else ""
+        return f"[Running] {progress}{ts}"
+    elif status == "completed":
+        ts = f"\n(Completed: {_fmt_timestamp(completed_at)})" if completed_at else ""
+        return f"[Completed] {progress}{ts}"
+    elif status == "failed":
+        ts = f"\n(Failed at: {_fmt_timestamp(completed_at)})" if completed_at else ""
+        return f"[Failed] {error}{ts}"
+    elif status == "interrupted":
+        return "[Interrupted] Server restarted while this step was running. Please re-run."
+    return progress
+
+
+DEFAULT_RESUME_LABEL = "Resume Character Identification"
+
+
+def compute_character_ui_state(state: dict, base_char_text: str):
+    """Derive the Step 3 button state from the step status and any checkpoint.
+
+    Returns (identify_visible, row_visible, resume_label, char_text):
+    - running:  plain Identify hidden, resume row hidden (a run is live)
+    - interrupted/failed: a resumable checkpoint hides the plain Identify
+      button and shows the Resume / Start Fresh row, with the resume label
+      carrying the checkpoint progress; no usable checkpoint falls back to
+      the plain Identify button (with the checkpoint-invalid reason shown)
+    - otherwise: plain Identify button
+    """
+    status = state.get("character_identification", {}).get("status", "pending")
+    if status == "running":
+        return False, False, DEFAULT_RESUME_LABEL, base_char_text
+
+    if status in ("interrupted", "failed"):
+        summary = get_char_id_checkpoint_summary(model_name)
+        if summary is None:
+            return True, False, DEFAULT_RESUME_LABEL, base_char_text
+        if summary["resumable"]:
+            label = (
+                f"{DEFAULT_RESUME_LABEL} — {summary['detail']} ({summary['pct']:.0f}%)"
+            )
+            char_text = base_char_text + (
+                f"\nResumable checkpoint: {summary['detail']} ({summary['pct']:.0f}%). "
+                "Resume or Start Fresh."
+            )
+            return False, True, label, char_text
+        return True, False, DEFAULT_RESUME_LABEL, base_char_text + "\n" + summary["reason"]
+
+    return True, False, DEFAULT_RESUME_LABEL, base_char_text
+
+
+def initial_character_ui_state():
+    """Page-load state for the Step 3 buttons (before the first timer tick)."""
+    state = runner.get_all_statuses()
+    identify_visible, row_visible, resume_label, char_text = compute_character_ui_state(
+        state, _format_step(state, "character_identification")
+    )
+    return (
+        gr.update(visible=identify_visible),
+        gr.update(visible=row_visible),
+        gr.update(value=resume_label),
+        char_text,
+    )
+
+
+def poll_pipeline_status():
+    """Timer callback: reads pipeline_state.json and returns updates for all progress displays."""
+    state = runner.get_all_statuses()
+
+    identify_visible, row_visible, resume_label, char_text = compute_character_ui_state(
+        state, _format_step(state, "character_identification")
+    )
+    vd_text = _format_step(state, "voice_design")
+    rc_text = _format_step(state, "reference_clips")
+    et_text = _format_step(state, "emotion_tags")
+    ag_text = _format_step(state, "audiobook_generation")
+
+    emotion_done = state.get("emotion_tags", {}).get("status") == "completed"
+    emotion_display_value = (
+        "\u2705 Emotion tags processed - will be used in audiobook"
+        if emotion_done
+        else "\u274c No emotion tags - standard narration will be used"
+    )
+
+    audiobook_path = None
+    download_visible = False
+    ag_data = state.get("audiobook_generation", {})
+    if ag_data.get("status") == "completed":
+        result_data = ag_data.get("result_data") or {}
+        path = result_data.get("audiobook_path")
+        if path and os.path.exists(path):
+            audiobook_path = path
+            download_visible = True
+
+    return (
+        char_text,
+        vd_text,
+        rc_text,
+        et_text,
+        ag_text,
+        gr.update(value=emotion_display_value),
+        audiobook_path,
+        gr.update(visible=download_visible),
+        gr.update(visible=identify_visible),
+        gr.update(visible=row_visible),
+        gr.update(value=resume_label),
+    )
+
+with gr.Blocks() as gradio_app:
     gr.Markdown("# 📖 Audiobook Creator")
     gr.Markdown("Create professional audiobooks from your ebooks in just a few steps.")
     
-    # Session state to track if emotion tags were processed
-    emotion_tags_processed = gr.State(False)
-
-    # Session state to track if characters were identified
-    characters_identified = gr.State(False)
-    
     # Get TTS configuration from environment variables
-    current_tts_engine = os.environ.get("TTS_MODEL", "kokoro").lower()
-    tts_base_url = os.environ.get("TTS_BASE_URL", "Not configured")
+    current_tts_engine = TTS_MODEL.lower()
+    tts_base_url = TTS_BASE_URL
     
     with gr.Row():
         with gr.Column(scale=1):
@@ -277,7 +514,13 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
             gr.Markdown('<div class="step-heading">🧩 Step 3: Character Identification (Optional - Requires LLM)</div>')
             
             identify_btn = gr.Button("Identify Characters", variant="primary")
-            
+
+            # Shown by the polling timer only while a resumable checkpoint exists
+            # (step interrupted or failed); then the plain Identify button hides.
+            with gr.Row(visible=False) as char_resume_row:
+                resume_btn = gr.Button("Resume Character Identification", variant="primary")
+                fresh_start_btn = gr.Button("Start Fresh", variant="secondary")
+
             with gr.Accordion("Why Identify Characters?", open=True):
                 gr.Markdown("""
                 * Improves multi-voice narration by assigning different voices to characters
@@ -288,6 +531,69 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
             character_output = gr.Textbox(
                 label="Character Identification Progress", 
                 placeholder="Character identification progress will be shown here",
+                interactive=False,
+                lines=3
+            )
+
+    # Voice design steps (only visible if Qwen3-TTS engine is configured)
+    # Split into two separate stages for VRAM optimization:
+    # Step 3.5 uses text LLM (same as character identification)
+    # Step 3.6 uses VoiceDesign TTS model (separate VRAM load)
+    voice_design_visible = current_tts_engine == "qwen3-tts"
+    with gr.Row(visible=voice_design_visible):
+        with gr.Column():
+            gr.Markdown('<div class="step-heading">Step 3.5: Voice Design Generation (Qwen3-TTS) -- Text LLM Stage</div>')
+            
+            voice_design_btn = gr.Button("Generate Voice Designs", variant="primary")
+            
+            with gr.Accordion("What does this step do?", open=True):
+                gr.Markdown("""
+                **Requires: Text LLM loaded** (same model used in Step 3 for character identification).
+                Run this step while the text LLM is still loaded, before switching to the TTS model.
+                
+                * Generates a unique voice design instruction for each identified character using the text LLM
+                * These instructions describe each character's voice qualities (gender, age, pitch, pace, tone)
+                * After this step completes, you can **unload the text LLM** to free VRAM
+                
+                **Prerequisites:** Character identification (Step 3) must be completed first.
+                """)
+                
+            voice_design_output = gr.Textbox(
+                label="Voice Design Progress", 
+                placeholder="Voice design generation progress will be shown here",
+                interactive=False,
+                lines=3
+            )
+
+    with gr.Row(visible=voice_design_visible):
+        with gr.Column():
+            gr.Markdown('<div class="step-heading">Step 3.6: Reference Clip Generation (Qwen3-TTS) -- VoiceDesign TTS Stage</div>')
+            
+            ref_clip_btn = gr.Button("Generate Reference Clips", variant="primary")
+            
+            with gr.Accordion("What does this step do?", open=True):
+                gr.Markdown("""
+                **Requires: VoiceDesign TTS server running.** First unload the text LLM to free VRAM, then start the
+                VoiceDesign server in a terminal from the project root:
+
+                ```
+                ./scripts/serve_qwen3_tts.sh voicedesign
+                ```
+
+                Wait for `Application startup complete` before clicking the button above.
+
+                * Creates a short reference audio clip for each character using their voice design instructions
+                * These clips are used for consistent voice cloning during audiobook generation
+                * Narrator voice clips are loaded from pre-made static files (configured separately)
+                * When this step finishes, **stop the VoiceDesign server (Ctrl+C)** before starting the Base/Clone
+                  server for Step 4 -- the pipeline runs one Qwen3-TTS model at a time so the GPU is never shared.
+
+                **Prerequisites:** Voice design generation (Step 3.5) must be completed first.
+                """)
+                
+            ref_clip_output = gr.Textbox(
+                label="Reference Clip Generation Progress", 
+                placeholder="Reference clip generation progress will be shown here",
                 interactive=False,
                 lines=3
             )
@@ -326,7 +632,21 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
     with gr.Row():
         with gr.Column():
             gr.Markdown('<div class="step-heading">🎧 Step 4: Generate Audiobook</div>')
-            
+
+            with gr.Accordion("Qwen3-TTS: start the Base/Clone server first", open=True, visible=(current_tts_engine == "qwen3-tts")):
+                gr.Markdown("""
+                **Requires: Base/Clone TTS server running.** Make sure the VoiceDesign server from Step 3.6 is
+                **stopped** (one Qwen3-TTS model on the GPU at a time), then start the Base server in a terminal from
+                the project root:
+
+                ```
+                ./scripts/serve_qwen3_tts.sh base
+                ```
+
+                Wait for `Application startup complete` before clicking Generate Audiobook below. This server clones
+                each character's voice from the reference clips produced in Step 3.6.
+                """)
+
             with gr.Row():
                 voice_type = gr.Radio(
                     ["Single Voice", "Multi-Voice"], 
@@ -338,15 +658,16 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
                 narrator_gender = gr.Radio(
                     ["male", "female"], 
                     label="Choose whether you want the book to be read in a male or female voice",
-                    value="female"
+                    value="female",
+                    visible=(current_tts_engine != "qwen3-tts"),
                 )
                 
                 tts_engine_display = gr.Radio(
-                    ["kokoro", "orpheus"], 
+                    ["kokoro", "orpheus", "qwen3-tts"], 
                     label="TTS Engine",
                     value=current_tts_engine,
                     interactive=False,
-                    info="Configure TTS engine in .env file. Orpheus supports emotion tags."
+                    info="Configure TTS engine in .env file. Orpheus supports emotion tags. Qwen3-TTS supports voice design and cloning."
                 )
                 
                 output_format = gr.Dropdown(
@@ -367,7 +688,46 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
                     interactive=False,
                     info="This will update automatically when you process emotion tags in Step 3.5"
                 )
-            
+
+            # Narrator voice selection and upload (qwen3-tts voice cloning only)
+            narrator_voice_visible = current_tts_engine == "qwen3-tts"
+            initial_narrator_voices = scan_narrator_voices() if narrator_voice_visible else []
+
+            with gr.Group(visible=narrator_voice_visible) as narrator_voice_group:
+                gr.Markdown("**Narrator Voice (Voice Cloning)**")
+                with gr.Row():
+                    narrator_voice_dropdown = gr.Dropdown(
+                        choices=initial_narrator_voices,
+                        value=initial_narrator_voices[0] if initial_narrator_voices else None,
+                        label="Select Narrator Voice",
+                        info="Pick a saved narrator voice for voice cloning. Upload a new one below.",
+                        interactive=True,
+                    )
+                    narrator_refresh_btn = gr.Button("Refresh", size="sm", variant="secondary")
+
+                with gr.Accordion("Upload New Narrator Voice", open=False):
+                    gr.Markdown(
+                        "**Keep reference audio between 6-10 seconds.** "
+                        "Clips longer than 10 seconds cause voice bleed-over artifacts "
+                        "(the model repeats words from the end of the reference into the generated audio). "
+                        "The reference text must be the **exact transcription** of the uploaded clip."
+                    )
+                    narrator_upload_name = gr.Textbox(
+                        label="Voice / Speaker Name",
+                        placeholder="e.g. Deep Male, Warm Female, David Attenborough",
+                    )
+                    narrator_upload_audio = gr.Audio(
+                        label="Reference Audio (WAV, 6-10 seconds recommended)",
+                        type="filepath",
+                        sources=["upload"],
+                    )
+                    narrator_upload_ref_text = gr.Textbox(
+                        label="Reference Text",
+                        placeholder="Exact transcription of the uploaded audio clip",
+                        lines=3,
+                    )
+                    narrator_save_btn = gr.Button("Save Narrator Voice", variant="primary")
+
             generate_btn = gr.Button("Generate Audiobook", variant="primary")
             
             audio_output = gr.Textbox(
@@ -386,6 +746,26 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
                     type="filepath"
                 )
     
+    # Background task polling: updates all progress displays every 5 seconds.
+    # Defined before button wiring so click handlers can cancel in-flight ticks.
+    timer = gr.Timer(value=5)
+    timer_event = timer.tick(
+        poll_pipeline_status,
+        outputs=[
+            character_output,
+            voice_design_output,
+            ref_clip_output,
+            emotion_tags_output,
+            audio_output,
+            emotion_tags_status_display,
+            audiobook_file,
+            download_box,
+            identify_btn,
+            char_resume_row,
+            resume_btn,
+        ],
+    )
+
     # Connections with proper handling of Gradio notifications
     validate_btn.click(
         validate_book_upload, 
@@ -408,40 +788,73 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
     )
     
     identify_btn.click(
-        identify_characters_wrapper,
+        start_character_identification_fresh,
         inputs=[],
         outputs=[character_output],
-        queue=True
-    ).then(
-        # Update characters_identified state after character identification completes
-        update_characters_identified_state,
-        inputs=[],
-        outputs=[characters_identified]
+        queue=True,
+        cancels=[timer_event],
     )
-    
+
+    resume_btn.click(
+        start_character_identification_resume,
+        inputs=[],
+        outputs=[character_output],
+        queue=True,
+        cancels=[timer_event],
+    )
+
+    fresh_start_btn.click(
+        start_character_identification_fresh,
+        inputs=[],
+        outputs=[character_output],
+        queue=True,
+        cancels=[timer_event],
+    )
+
+    voice_design_btn.click(
+        start_voice_designs,
+        inputs=[],
+        outputs=[voice_design_output],
+        queue=True,
+        cancels=[timer_event],
+    )
+
+    ref_clip_btn.click(
+        start_reference_clips,
+        inputs=[],
+        outputs=[ref_clip_output],
+        queue=True,
+        cancels=[timer_event],
+    )
+
     emotion_tags_btn.click(
-        add_emotion_tags_wrapper,
-        inputs=[characters_identified],
-        outputs=[emotion_tags_output],
-        queue=True
-    ).then(
-        # Update emotion tags checkbox default after processing completes
-        update_emotion_tags_status_and_state,
+        start_emotion_tags,
         inputs=[],
-        outputs=[emotion_tags_status_display, emotion_tags_processed]
+        outputs=[emotion_tags_output],
+        queue=True,
+        cancels=[timer_event],
     )
-    
-    # Update the generate_audiobook_wrapper to output both progress text and file path
+
+    # Narrator voice management event handlers (qwen3-tts only)
+    narrator_save_btn.click(
+        save_narrator_voice_wrapper,
+        inputs=[narrator_upload_name, narrator_upload_audio, narrator_upload_ref_text],
+        outputs=[narrator_voice_dropdown],
+        queue=True,
+    )
+
+    narrator_refresh_btn.click(
+        refresh_narrator_voices_wrapper,
+        inputs=[],
+        outputs=[narrator_voice_dropdown],
+    )
+
     generate_btn.click(
-        generate_audiobook_wrapper, 
-        inputs=[voice_type, narrator_gender, output_format, book_input, emotion_tags_processed, book_title], 
-        outputs=[audio_output, audiobook_file],
-        queue=True
-    ).then(
-        # Make the download box visible after generation completes successfully
-        lambda x: gr.update(visible=True) if x is not None else gr.update(visible=False),
-        inputs=[audiobook_file],
-        outputs=[download_box]
+        start_audiobook_generation,
+        inputs=[voice_type, narrator_gender, output_format, book_input, book_title, narrator_voice_dropdown],
+        outputs=[audio_output],
+        queue=True,
+        cancels=[timer_event],
     )
     
     # Navigation button functionality for textbox scrolling
@@ -473,7 +886,36 @@ with gr.Blocks(css=css, theme=gr.themes.Default()) as gradio_app:
         """
     )
 
-app = gr.mount_gradio_app(app, gradio_app, path="/")  # Mount Gradio at root
+    gradio_app.load(
+        load_persisted_book,
+        outputs=[book_input, book_title],
+    )
+
+    # Second load handler: sets the Step 3 buttons to the correct initial state
+    # immediately on page load (before the first 5s timer tick does the same).
+    gradio_app.load(
+        initial_character_ui_state,
+        outputs=[identify_btn, char_resume_row, resume_btn, character_output],
+    )
+
+app = gr.mount_gradio_app(
+    app, gradio_app, path="/", css=css, theme=gr.themes.Default()
+)  # Mount Gradio at root; css/theme live here in Gradio 6.x, not on Blocks()
+
+
+@app.on_event("shutdown")
+def shutdown_hook():
+    """On Ctrl+C / SIGTERM: flush pending Pass 2 checkpoint writes and mark
+    live 'running' steps interrupted in pipeline_state.json so the next start
+    (or a browser reload) never sees a step stuck at 'running'. Checkpoint
+    files stay valid, so the Resume button can pick up where the run stopped.
+    Power cuts are covered the same way by the periodic fsyncs."""
+    try:
+        flush_pass2_checkpoint()
+        runner.mark_running_as_interrupted()
+    except Exception:
+        traceback.print_exc()
+
 
 if __name__ == "__main__":
     import uvicorn

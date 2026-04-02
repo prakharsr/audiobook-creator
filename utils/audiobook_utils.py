@@ -700,32 +700,55 @@ def merge_chapters_to_standard_audio_file(chapter_files):
         
     print(f"Audiobook created: {output_file}")
 
-def assemble_chapter_with_ffmpeg(chapter_file, line_indices, temp_line_audio_dir, temp_audio_dir):
+def assemble_chapter_with_ffmpeg(chapter_file, line_indices, temp_line_audio_dir, temp_audio_dir, inter_line_silence_ms=0):
     """
     Memory-efficient chapter assembly using FFmpeg instead of PyDub.
     
     This function concatenates line audio files into a chapter using FFmpeg's concat filter,
     which is much more memory-efficient than loading all audio into PyDub AudioSegments.
+    Optionally inserts a silence gap between consecutive lines.
     
     Args:
         chapter_file (str): The name of the chapter file to create
         line_indices (list): List of line indices that belong to this chapter
         temp_line_audio_dir (str): Directory containing the line audio files
         temp_audio_dir (str): Directory where the chapter file will be created
+        inter_line_silence_ms (int): Duration of silence to insert between lines in ms (0 = no silence)
     """
     if not line_indices:
         return
     
+    sorted_indices = sorted(line_indices)
+
+    # Resolve the silence file if inter-line silence is requested
+    silence_abs_path = None
+    if inter_line_silence_ms > 0:
+        first_line_path = os.path.join(temp_line_audio_dir, f"line_{sorted_indices[0]:06d}.wav")
+        if os.path.exists(first_line_path):
+            audio_props = get_audio_properties(first_line_path)
+            sample_rate = audio_props["sample_rate"]
+            channel_layout = audio_props["channel_layout"]
+        else:
+            sample_rate = 24000
+            channel_layout = "mono"
+
+        silence_file = f"static_files/inter_line_silence_{sample_rate}hz_{inter_line_silence_ms}ms.wav"
+        if not os.path.exists(silence_file):
+            generate_silence_file(silence_file, inter_line_silence_ms, sample_rate, channel_layout)
+        silence_abs_path = os.path.abspath(silence_file)
+
     # Create a temporary file list for FFmpeg concat
     file_list_path = os.path.join(temp_audio_dir, f"chapter_list_{chapter_file}.txt")
     
     try:
         with open(file_list_path, "w", encoding='utf-8') as f:
-            for line_index in sorted(line_indices):
+            for i, line_index in enumerate(sorted_indices):
                 line_path = os.path.join(temp_line_audio_dir, f"line_{line_index:06d}.wav")
-                # Use absolute path to avoid issues with FFmpeg concat
                 abs_line_path = os.path.abspath(line_path)
                 f.write(f"file '{abs_line_path}'\n")
+                # Insert silence between lines (not after the last one)
+                if silence_abs_path and i < len(sorted_indices) - 1:
+                    f.write(f"file '{silence_abs_path}'\n")
         
         # Create the full chapter file path
         chapter_path = os.path.join(temp_audio_dir, chapter_file)
