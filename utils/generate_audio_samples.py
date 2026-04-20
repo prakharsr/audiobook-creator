@@ -25,14 +25,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-TTS_BASE_URL = os.environ.get("TTS_BASE_URL", "http://localhost:8880/v1")
-TTS_API_KEY = os.environ.get("TTS_API_KEY", "not-needed")
-TTS_MODEL = os.environ.get("TTS_MODEL", "kokoro")
+from utils.llm_settings import TTS_BASE_URL, TTS_API_KEY, TTS_MODEL, TTS_TIMEOUT
 
 os.makedirs("audio_samples", exist_ok=True)
 
 client = OpenAI(
-    base_url=TTS_BASE_URL, api_key=TTS_API_KEY
+    base_url=TTS_BASE_URL, api_key=TTS_API_KEY, timeout=TTS_TIMEOUT
 )
 
 def get_available_voices():
@@ -73,7 +71,7 @@ if(gen_for_all_combinations == "yes"):
                 response_format="wav",  # Changed to WAV for consistency
                 speed=0.85,
                 input=text,
-                timeout=600
+                timeout=TTS_TIMEOUT
             ) as response:
                 file_path = f"audio_samples/{voice}.wav"
                 response.stream_to_file(file_path)
@@ -87,7 +85,7 @@ else:
                 response_format="wav",  # Changed to WAV for consistency
                 speed=0.85,
                 input=text,
-                timeout=600
+                timeout=TTS_TIMEOUT
             ) as response:
                 file_path = f"audio_samples/{voice}_test.wav"
                 response.stream_to_file(file_path)
