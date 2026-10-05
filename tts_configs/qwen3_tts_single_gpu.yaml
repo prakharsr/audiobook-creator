@@ -1,0 +1,129 @@
+# Qwen3-TTS single-GPU full-card deploy profile.
+#
+# This is the DEFAULT profile for audiobook-creator. It targets a single
+# consumer GPU (developed against an RTX 5070 Ti, 16 GB) where the audiobook
+# pipeline runs strictly one model at a time -- the text LLM is unloaded before
+# the VoiceDesign server starts, and the VoiceDesign server is stopped before
+# the Base/clone server starts (see app.py Step 3.5 / 3.6 / 4 instructions).
+# Because exactly one Qwen3-TTS server owns the whole GPU at any instant, we
+# push gpu_memory_utilization and stage-0 concurrency UP relative to the stock
+# H100 profile (which leaves ~6 GB idle on a single card).
+#
+# These values are tuned starting points. Override per-deployment via .env
+# (QWEN3_TTS_GPU_MEMORY_UTIL_STAGE0/1, QWEN3_TTS_MAX_NUM_SEQS_STAGE0/1, QWEN3_TTS_DEVICE)
+# -- the serve wrapper overlays those onto this file. Probe upward until just
+# before OOM and record the safe ceiling for your card.
+#
+# Memory note: stage 0 (talker) and stage 1 (code2wav) BOTH live on the same
+# GPU here, so their gpu_memory_utilization values are additive. Stage 1 runs
+# eager (enforce_eager below) so it does NOT allocate the large code2wav
+# cudagraph private pool that would otherwise overflow a 16 GB card; with that
+# pool gone, the two stages together settle at ~8.8 GB used / ~7 GB free on the
+# RTX 5070 Ti at the shipped 0.4 + 0.45 split, both roles (VoiceDesign + Base
+# clone) verified to boot and synthesize quality-checked audio. The conservative
+# defaults leave headroom for a desktop/other GPU consumers; raise the .env
+# knobs to spend it. Stage 1 carries max_model_len=65536 (large per-sequence
+# KV), so its max_num_seqs is kept low on purpose; raise stage-0 concurrency
+# instead.
+async_chunk: true
+
+connectors:
+  connector_of_shared_memory:
+    name: SharedMemoryConnector
+    extra:
+      codec_streaming: true
+      connector_get_sleep_s: 0.01
+      connector_get_max_wait_first_chunk: 3000
+      connector_get_max_wait: 300
+      # Must match the decoder sliding attention window.
+      codec_chunk_frames: 25
+      codec_left_context_frames: 72
+      # Emit only the first audio chunk early, then return to codec_chunk_frames.
+      initial_codec_chunk_frames: 1
+      # (v0.28: decode_cudagraph_capture_sizes dropped -- async_chunk derives the
+      # decode graph shapes from the chunk settings above and ignores the key.)
+
+stages:
+  - stage_id: 0
+    # Talker
+    # Kept at floor(stage-0 KV concurrency) so the scheduler never admits more
+    # full-length (max_model_len) sequences than fit in KV -- exceeding it makes the
+    # engine preempt, which is now harmless (the v0.28 talker resumes cleanly; the old
+    # input_ids.reshape(1,1) crash is fixed in f11b32a42/#4559) but still wasted
+    # scheduler churn. Measured at gpu_memory_utilization=0.46: stage-0 KV = 27,024
+    # tokens, i.e. "Maximum concurrency for 4096 tokens per request: 6.60x"; 6 x 4096
+    # = 24,576 <= 27,024. If you change the GPU or gpu_memory_utilization, re-read that
+    # boot-log line and set this to its floor (raising it is now safe -- more batching).
+    max_num_seqs: 6
+    # Raised from stock 0.3. Combined with stage 1 below stays under ~0.85.
+    gpu_memory_utilization: 0.4
+    trust_remote_code: true
+    # v0.28 rebase (was true): the talker MTP cudagraph rework turned prefix caching
+    # off by default; upstream recommends it off when single-GPU headroom is tight.
+    enable_prefix_caching: false
+    async_scheduling: true
+    # v0.28 rebase (was 512): the MTP cudagraph rework raised the stock budget; adopt
+    # to stay aligned with the new stock profile.
+    max_num_batched_tokens: 32768
+    max_model_len: 4096
+    devices: "0"
+    # Probe: suppress leading codebook-0 silence on x-vector-only (Base/clone) requests
+    # (#4966). Verify in E2E that it does not clip real audio before locking this in.
+    silence_ban_frames: 8
+    output_connectors:
+      to_stage_1: connector_of_shared_memory
+    default_sampling_params:
+      # Checkpoint defaults (generation_config.json). Temperature is NOT the cause of the
+      # mid-utterance voice morph -- that is cross-sequence contamination under concurrent
+      # batched decode (see max_num_seqs below); lowering temperature does not fix it.
+      temperature: 0.9
+      top_k: 50
+      max_tokens: 4096
+      # v0.28: without this, checkpoints that sample codec EOS on the first frame
+      # return empty audio (HTTP 400). See #4962.
+      min_tokens: 2
+      repetition_penalty: 1.05
+    subtalker_sampling_params:
+      do_sample: true
+      temperature: 0.9
+      top_k: 50
+      top_p: 1.0
+
+  - stage_id: 1
+    # Decoder compute dtype on GPU/NPU; 310P requires FP16 and overrides this.
+    # (upstream #6059, re-synced 2026-09-18 — decoder numerics change, listen-gated)
+    dtype: bfloat16
+    # Code2Wav. Kept at the stock concurrency because max_model_len=65536 makes
+    # each sequence's KV expensive; scale stage 0 instead of this stage.
+    max_num_seqs: 10
+    # Raised from stock 0.3. stage0 (0.4) + stage1 (0.45) = 0.85 of a 16 GB card.
+    gpu_memory_utilization: 0.45
+    # IMPORTANT for single consumer GPUs: Code2Wav's inner cudagraph capture
+    # allocates a large (~8 GB observed) private pool that gpu_memory_utilization
+    # does NOT account for. On an 80 GB H100 it disappears; on a 16 GB card it is
+    # the dominant cost and OOMs during capture alongside stage 0. Running stage 1
+    # eager removes that pool so the two co-located stages fit. The upstream
+    # profile documents this exact toggle. Decode is slower in eager mode, which
+    # is an acceptable trade here (accuracy/fit over latency). Two-GPU users on
+    # the dual_gpu profile should leave this false to keep the cudagraph speedup.
+    enforce_eager: true
+    trust_remote_code: true
+    enable_prefix_caching: false
+    async_scheduling: true
+    max_num_batched_tokens: 65536
+    max_model_len: 65536
+    devices: "0"
+    input_connectors:
+      from_stage_0: connector_of_shared_memory
+    default_sampling_params:
+      temperature: 0.0
+      top_p: 1.0
+      top_k: -1
+      max_tokens: 65536
+      repetition_penalty: 1.0
+
+platforms:
+  npu:
+    stages:
+      - stage_id: 0
+        enforce_eager: true
