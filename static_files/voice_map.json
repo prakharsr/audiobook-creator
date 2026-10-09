@@ -62,5 +62,38 @@
             "9": "leah",
             "10": "mia"
         }
+    },
+    "qwen3-tts": {
+        "male_narrator": "A rich, authoritative male baritone voice, middle-aged around 42 years old, with a deep low-medium pitch and measured storytelling pace. Thick chest voice with smooth vocal texture, clear breathiness, projected energy, and deliberate cadence. Calm, resonant, and commanding — the voice of a skilled storyteller delivering prose.",
+        "male_dialogue": "A warm, expressive male voice, around 30 years old, with a medium pitch and natural conversational pace. Clear chest voice with light breathiness, forward-placed resonance, and spontaneous inflection. Approachable, direct, and lively — natural for delivering spoken dialogue and character lines.",
+        "female_narrator": "A clear, authoritative female voice, around 38 years old, with a smooth medium pitch and measured storytelling pace. Medium-weight chest voice with silky vocal texture, steady delivery, and composed confidence. Warm and precise — the voice of a skilled narrator delivering prose with clarity and presence.",
+        "female_dialogue": "A bright, expressive female voice, around 28 years old, with a medium pitch and natural conversational pace. Light-weight forward-placed voice with slight breathiness and animated inflection. Warm, spontaneous, and engaging — natural for delivering spoken dialogue and character lines.",
+        "default_dialogue": "A balanced, neutral voice of indeterminate gender and age, with a medium pitch and even, measured pace. Medium-weight, forward-placed voice with clear breathiness, smooth vocal texture, and steady, varied intonation. Composed, articulate, and unobtrusive — suitable for voicing unattributed or incidental dialogue.",
+        "male_score_map": {
+            "0": "A rich, expressive male baritone voice, middle-aged around 42 years old, with a deep low-medium pitch and dynamic pacing that shifts naturally between measured and lively. Thick chest voice with smooth vocal texture, clear breathiness, projected energy, and lilting inflection. Magnetic, playful, and confident with theatrical warmth and natural liveliness.",
+            "1": "A deep, commanding male voice, around 48 years old, with a low-pitched gravelly tone, slow and deliberate pace, powerful and authoritative with composed intensity, suitable for audiobook character portrayal.",
+            "2": "A mature, steady male voice, around 52 years old, with a low-medium pitch, calm measured pace, warm and resonant with quiet authority and mellow depth, suitable for audiobook character portrayal.",
+            "3": "A warm, clear male voice, around 30 years old, with a medium pitch, medium pace, friendly and approachable with an earnest and confident quality, suitable for audiobook character portrayal.",
+            "4": "A light, youthful male voice, around 22 years old, with a medium-high pitch, quick and animated pace, bright and energetic with a playful edge, suitable for audiobook character portrayal.",
+            "5": "A smooth, neutral voice with androgynous qualities, around 25 years old, medium pitch, even-paced and composed, clear and pleasant with a calm confidence, suitable for audiobook character portrayal.",
+            "6": "A soft, mellow female voice, around 28 years old, with a low-medium pitch, relaxed pace, warm and understated with gentle strength, suitable for audiobook character portrayal.",
+            "7": "A warm, gentle female voice, around 33 years old, with a smooth medium pitch, moderate pace, inviting and nurturing vocal quality with emotional depth, suitable for audiobook character portrayal.",
+            "8": "A clear, bright female voice, around 26 years old, with a medium-high pitch, lively pace, cheerful and engaging with natural expressiveness, suitable for audiobook character portrayal.",
+            "9": "An expressive, vibrant female voice, around 24 years old, with a high-medium pitch, fast and animated pace, lively and spirited with sharp wit, suitable for audiobook character portrayal.",
+            "10": "A sweet, airy female voice, around 20 years old, with a high pitch, light and quick pace, delicate and melodic with a playful innocence, suitable for audiobook character portrayal."
+        },
+        "female_score_map": {
+            "0": "A rich, expressive female voice, around 35 years old, with a smooth medium pitch and dynamic pacing that shifts naturally between measured and lively. Medium-weight forward-placed voice with silky vocal texture, clear breathiness, projected energy, and lilting inflection. Warm, playful, and confident with theatrical presence and natural liveliness.",
+            "1": "A deep, commanding male voice, around 48 years old, with a low-pitched gravelly tone, slow and deliberate pace, powerful and authoritative with composed intensity, suitable for audiobook character portrayal.",
+            "2": "A mature, steady male voice, around 52 years old, with a low-medium pitch, calm measured pace, warm and resonant with quiet authority and mellow depth, suitable for audiobook character portrayal.",
+            "3": "A warm, clear male voice, around 30 years old, with a medium pitch, medium pace, friendly and approachable with an earnest and confident quality, suitable for audiobook character portrayal.",
+            "4": "A light, youthful male voice, around 22 years old, with a medium-high pitch, quick and animated pace, bright and energetic with a playful edge, suitable for audiobook character portrayal.",
+            "5": "A smooth, neutral voice with androgynous qualities, around 25 years old, medium pitch, even-paced and composed, clear and pleasant with a calm confidence, suitable for audiobook character portrayal.",
+            "6": "A soft, mellow female voice, around 28 years old, with a low-medium pitch, relaxed pace, warm and understated with gentle strength, suitable for audiobook character portrayal.",
+            "7": "A warm, gentle female voice, around 30 years old, with a smooth medium pitch, moderate pace, inviting and nurturing vocal quality with emotional depth, suitable for audiobook character portrayal.",
+            "8": "A clear, bright female voice, around 26 years old, with a medium-high pitch, lively pace, cheerful and engaging with natural expressiveness, suitable for audiobook character portrayal.",
+            "9": "An expressive, vibrant female voice, around 24 years old, with a high-medium pitch, fast and animated pace, lively and spirited with sharp wit, suitable for audiobook character portrayal.",
+            "10": "A sweet, airy female voice, around 20 years old, with a high pitch, light and quick pace, delicate and melodic with a playful innocence, suitable for audiobook character portrayal."
+        }
     }
 }
