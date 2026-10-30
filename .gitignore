@@ -52,10 +52,10 @@ uv_pip_working_version.txt
 .bashrc
 .gitconfig
 .gitmodules
-.idea/
+.idea
 .mcp.json
 .profile
 .ripgreprc
-.vscode/
+.vscode
 .zprofile
 .zshrc
