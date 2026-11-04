@@ -18,6 +18,9 @@
 #     ./scripts/serve_qwen3_tts.sh voicedesign
 # Expected cost: slower stage-0 decode (no prefix-graph replay).
 
+# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
+# on CUDA; this probe's leak readout is only valid on the V1 runner it was designed against.
+model_runner: v1
 async_chunk: true
 
 connectors:

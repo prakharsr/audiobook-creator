@@ -11,6 +11,9 @@
 #   * Stage 0 does not set enforce_eager — talker runs cudagraph by default.
 #     Stage 1 defaults to false so Code2Wav can use its inner cudagraph;
 #     set true to disable that path in eager mode.
+# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
+# on CUDA; this file keeps the V1 semantics its values were tuned on.
+model_runner: v1
 async_chunk: true
 
 connectors:

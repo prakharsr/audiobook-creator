@@ -9,6 +9,9 @@
 # Profile validated for the c64 / PROMPTS=512 performance experiments:
 # Stage 0 talker on GPU 0 with S0=64, Stage 1 Code2Wav on GPU 1 with S1=10.
 #
+# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
+# on CUDA; every measured audio baseline here is V1, so V2 goes in only as its own gated change.
+model_runner: v1
 async_chunk: true
 
 connectors:
