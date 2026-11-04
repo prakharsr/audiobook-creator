@@ -18,6 +18,45 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import re
 
+
+# Zero-width and format characters that carry no spoken value. As rare,
+# out-of-distribution codepoints they can nudge the Qwen3-TTS talker into
+# runaway (never-emit-EOS) generation, so they are stripped before synthesis.
+_TTS_STRIP_CHARS = {
+    0x200B: None,  # zero-width space
+    0x200C: None,  # zero-width non-joiner
+    0x200D: None,  # zero-width joiner
+    0x2060: None,  # word joiner
+    0xFEFF: None,  # BOM / zero-width no-break space
+    0x00AD: None,  # soft hyphen
+}
+
+
+def normalize_unicode_for_tts(text):
+    """Normalize Unicode whitespace/format characters before TTS synthesis.
+
+    The Qwen3-TTS talker can run away to its max-token ceiling when fed rare
+    out-of-distribution codepoints -- most notably the non-breaking space
+    (U+00A0) that EPUBs insert between ellipsis dots ("we'd\xa0.\xa0.\xa0.").
+    Those runaways spike the talker's KV usage and are a trigger for the
+    preempt-resume engine crash, so we map every Unicode whitespace variant
+    (NBSP, narrow NBSP, en/em spaces, ideographic space, ...) to a plain ASCII
+    space, collapse the horizontal ellipsis to "...", drop zero-width/format
+    characters, and collapse whitespace runs. Meaning is unchanged; the
+    utterance is only brought back in-distribution.
+    """
+    if not text:
+        return text
+    # Horizontal ellipsis -> ASCII dots (matches the book_to_txt conversion).
+    text = text.replace("…", "...")
+    # Drop zero-width / format characters that have no spoken value.
+    text = text.translate(_TTS_STRIP_CHARS)
+    # A str regex \s is Unicode-aware, so this turns NBSP and every other
+    # Unicode space into a single ASCII space.
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
 def preprocess_text_for_tts(text):
     """
     Preprocesses text to add punctuation where necessary to prevent TTS repetition issues.

@@ -96,8 +96,8 @@ def validate_command_arguments_allowlist(args):
         if not isinstance(arg, str):
             return False
 
-        # Disallow directory traversal early
-        if ".." in arg:
+        # Disallow directory traversal (../ or ..\) but allow ellipsis (...) in text
+        if arg == ".." or "/../" in arg or "\\..\\" in arg or arg.startswith("../") or arg.startswith("..\\") or arg.endswith("/..") or arg.endswith("\\.."):
             return False
             
         # Allow safe argument patterns:
@@ -116,18 +116,21 @@ def validate_command_arguments_allowlist(args):
             r'^[a-zA-Z0-9\-_]+:[a-zA-Z0-9\-_:]+$',
             # Basic alphanumeric values with safe punctuation
             r'^[a-zA-Z0-9\-_+=:,]+$',
-            # Metadata values (key=value with spaces, apostrophes, brackets)
-            r'^[a-zA-Z0-9\-_]+=[\w\s\-_.,:()[\]\'\"!?]+$',
-            # Date/time formats (ISO 8601 style)
-            r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$',
+            # Metadata values (key=value) — safe since subprocess uses list args, no shell.
+            # Value part allows any characters (including Unicode) since list-based
+            # subprocess passes args directly with no shell interpretation.
+            r'^[a-zA-Z0-9\-_]+=.+$',
+            # Date/time formats (ISO 8601 with optional timezone offset)
+            r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+\-]?\d{0,2}:?\d{0,2}$',
             # Language codes and simple identifiers
             r'^[a-zA-Z]{2,3}$',
-            # Simple words and phrases with common punctuation
-            r'^[\w\s\-_.()[\]\'\"!?,:]+$',
+            # Simple words and phrases with common punctuation (Unicode-aware)
+            r'^[\w\s\-_.()[\]\'\"!?,:;/&#@+%~\u0080-\uffff]+$',
         ]
         
         # Check if argument matches any safe pattern
-        is_safe = any(re.match(pattern, arg, re.IGNORECASE) for pattern in safe_arg_patterns)
+        # re.DOTALL needed so '.' matches newlines in metadata values (safe in list-based subprocess)
+        is_safe = any(re.match(pattern, arg, re.IGNORECASE | re.DOTALL) for pattern in safe_arg_patterns)
         
         if not is_safe:
             # For debugging: print which argument failed validation
