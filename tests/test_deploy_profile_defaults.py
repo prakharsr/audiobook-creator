@@ -1,0 +1,168 @@
+"""
+Offline guard for the six Qwen3-TTS deploy profiles and the default they resolve to.
+
+No GPU and no LLM call: this parses tts_configs/*.yaml, scripts/serve_qwen3_tts.py
+and .env_sample and asserts the three facts the post-bump work depends on. It exists
+because WP-F-after (plan: docs/prerelease-productionize-plan.md, "Post-bump scrub")
+edits the comment blocks inside those same six files, and nothing else in the repo
+would notice a load-bearing line going with them.
+
+Run from the repo root:  .venv/bin/python tests/test_deploy_profile_defaults.py
+
+Cases:
+  1. Runner pin survives   - every profile parses and still pins model_runner: v1,
+                              which is the line that keeps an upstream default flip
+                              from silently moving us to Model Runner V2 (plan 6.6).
+  2. Documented default is  - the default profile .env_sample advertises equals the
+     the effective default   DEFAULT_PROFILE scripts/serve_qwen3_tts.py actually uses.
+  3. no-stream profile is   - qwen3_tts_dual_gpu_nostream.yaml differs from
+     still a real variant     qwen3_tts_dual_gpu.yaml ONLY by codec_streaming. Under
+                              the 0.32.0 stack nothing reads that key from deploy
+                              config, so deleting it leaves two byte-equivalent
+                              profiles and the nostream variant retires.
+
+Case 3 is a deliberate tripwire, not a preference: if it starts failing because
+codec_streaming was deleted, decide on purpose whether to retire the nostream
+profile or to move the no-stream switch to the per-request non_streaming_mode
+field - do not just widen the assertion.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TTS_CONFIGS = REPO_ROOT / "tts_configs"
+SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
+ENV_SAMPLE = REPO_ROOT / ".env_sample"
+
+DUAL_GPU = TTS_CONFIGS / "qwen3_tts_dual_gpu.yaml"
+DUAL_GPU_NOSTREAM = TTS_CONFIGS / "qwen3_tts_dual_gpu_nostream.yaml"
+
+EXPECTED_PIN = "v1"
+
+
+def _leaf_paths(node, prefix=""):
+    """Flatten a parsed YAML document to {dotted.path: scalar} so two files can be
+    compared without tripping over dict ordering or nesting depth."""
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            out.update(_leaf_paths(value, f"{prefix}.{key}" if prefix else str(key)))
+        return out
+    if isinstance(node, list):
+        out = {}
+        for index, value in enumerate(node):
+            out.update(_leaf_paths(value, f"{prefix}[{index}]"))
+        return out
+    return {prefix: node}
+
+
+def case_runner_pin_survives() -> None:
+    profiles = sorted(TTS_CONFIGS.glob("*.yaml"))
+    if not profiles:
+        raise AssertionError(f"no deploy profiles found in {TTS_CONFIGS}")
+    for path in profiles:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise AssertionError(f"{path.name}: top-level YAML is not a mapping")
+        # The pin sits at document level in all six files (the loader also accepts a
+        # per-stage override, so a stage-level value is not treated as missing here).
+        pinned = [
+            stage.get("model_runner")
+            for stage in (doc.get("stages") or [])
+            if isinstance(stage, dict)
+        ]
+        if doc.get("model_runner") != EXPECTED_PIN and EXPECTED_PIN not in pinned:
+            raise AssertionError(
+                f"{path.name}: no model_runner: {EXPECTED_PIN!r} at document level or on any "
+                f"stage; an upstream default flip could move this deploy to Model Runner V2 "
+                f"without anyone deciding to (plan 6.6)"
+            )
+
+
+def case_documented_default_matches_effective() -> None:
+    wrapper = SERVE_WRAPPER.read_text(encoding="utf-8")
+    match = re.search(r'^DEFAULT_PROFILE\s*=\s*["\']([^"\']+)["\']', wrapper, re.M)
+    if match is None:
+        raise AssertionError(
+            f"{SERVE_WRAPPER.relative_to(REPO_ROOT)}: no DEFAULT_PROFILE assignment to read"
+        )
+    effective = match.group(1)
+
+    sample = ENV_SAMPLE.read_text(encoding="utf-8")
+    documented_match = re.search(
+        r"^QWEN3_TTS_DEPLOY_PROFILE=.*Default:\s*([^\s(]+)", sample, re.M
+    )
+    if documented_match is None:
+        raise AssertionError(
+            f"{ENV_SAMPLE.name}: QWEN3_TTS_DEPLOY_PROFILE does not document a default, "
+            f"so a reader cannot tell which profile the app uses"
+        )
+    documented = documented_match.group(1).rstrip(".")
+    if documented != effective:
+        raise AssertionError(
+            f"{ENV_SAMPLE.name} advertises the default profile as {documented!r} but "
+            f"{SERVE_WRAPPER.relative_to(REPO_ROOT)} DEFAULT_PROFILE is {effective!r}: a "
+            f"reader who trusts the sample and has one GPU gets {effective!r}, which is "
+            f"tuned for two, unless they set QWEN3_TTS_DEPLOY_PROFILE explicitly"
+        )
+
+
+def case_nostream_profile_still_isolates_something() -> None:
+    if not (DUAL_GPU_NOSTREAM.exists() and DUAL_GPU.exists()):
+        raise AssertionError("dual_gpu and/or dual_gpu_nostream profile is missing")
+    base = _leaf_paths(yaml.safe_load(DUAL_GPU.read_text(encoding="utf-8")))
+    nostream = _leaf_paths(yaml.safe_load(DUAL_GPU_NOSTREAM.read_text(encoding="utf-8")))
+
+    differing = sorted(
+        path
+        for path in set(base) | set(nostream)
+        if base.get(path, "<missing>") != nostream.get(path, "<missing>")
+    )
+    if not all(path.rpartition(".")[2] == "codec_streaming" for path in differing):
+        raise AssertionError(
+            f"{DUAL_GPU_NOSTREAM.name} was meant to isolate codec_streaming alone, but it "
+            f"now also differs from {DUAL_GPU.name} at: "
+            f"{[p for p in differing if p.rpartition('.')[2] != 'codec_streaming']}"
+        )
+    if not differing:
+        raise AssertionError(
+            f"{DUAL_GPU_NOSTREAM.name} is now identical to {DUAL_GPU.name}: the "
+            f"codec_streaming deploy key is gone, and nothing in vllm-omni 0.32.0 reads it "
+            f"from deploy config anyway. Decide on purpose whether to retire this profile "
+            f"or to drive no-stream from the per-request non_streaming_mode field."
+        )
+
+
+CASES = [
+    ("all six profiles still pin model_runner: v1", case_runner_pin_survives),
+    (".env_sample default == wrapper DEFAULT_PROFILE", case_documented_default_matches_effective),
+    ("dual_gpu_nostream isolates codec_streaming only", case_nostream_profile_still_isolates_something),
+]
+
+
+def main() -> None:
+    results = []
+    for label, fn in CASES:
+        try:
+            fn()
+            results.append((label, True, ""))
+            print(f"  ok    {label}")
+        except Exception as exc:  # noqa: BLE001 - report every failure, don't mask it
+            results.append((label, False, str(exc)))
+            print(f"  FAIL  {label}: {exc}")
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    print(f"\n{passed}/{len(results)} cases passed")
+    if passed != len(results):
+        sys.exit(1)
+    print("All deploy profile default cases passed.")
+
+
+if __name__ == "__main__":
+    main()
