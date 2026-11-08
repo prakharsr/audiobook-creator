@@ -1,15 +1,18 @@
 """
-Offline guard for the two claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the four claims in the WP-B runbook that the GPU run consumes verbatim.
 
-No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md
-and runs the shell filter its step 0 records, so a future edit to that block cannot quietly
-break what the run depends on. It exists because the runbook is executed by hand on the
-maintainer's box and read back by agent sessions that cannot open .env at all (the sandbox
-denies **/.env), so step 0's snapshot is the only .env evidence any later session gets.
+No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
+EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
+box (real `grep -E` and real `sed -E`, not Python's regex engine), checks that BOTH boot steps
+say the venv must be on PATH, and re-measures the document's range-and-counts claims against
+git. It exists because the runbook is executed by hand on the maintainer's box and read back by
+agent sessions that cannot open .env at all (the sandbox denies **/.env), so step 0's snapshot is
+the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-Cases:
+The four claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+it, so a guard that has lost its bite cannot report ok):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
                                            merely contain a credential word: the provenance
@@ -19,13 +22,13 @@ Cases:
      runbook reads off the snapshot          the memory fractions and both concurrency caps are
                                            decided only by this file, so a prefix list that
                                            stops matching one of them leaves the run blind.
-  3. The boot steps say the venv must be    - scripts/serve_qwen3_tts.py ends in os.execvp("vllm",
+  3. Both boot steps say the venv must be  - scripts/serve_qwen3_tts.py ends in os.execvp("vllm",
      on PATH                                ...), so .venv/bin/python boots only if .venv/bin is on
-                                           PATH; the block runs on the maintainer's box by hand and
-                                           the wrapper's own error message blames the install.
-  4. Each cycle record's reviewed range    - a record's range is the next cycle's only map of what is
-     resolves and equals git                already reviewed; a named range that denotes a different
-                                           commit set sends the next cycle to re-review or to skip.
+                                           PATH; the wrapper's own error message blames the install,
+                                           and that costs a GPU boot either way it goes wrong.
+  4. Each range-and-counts claim about what - a record's range is the next cycle's only map of what is
+     a review already covered matches git    already reviewed; a range that denotes a different commit
+                                           set sends the next cycle to re-review or to skip.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed.
@@ -42,8 +45,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HANDOFF = REPO_ROOT / "docs" / "prerelease_productionize_implementation_handoff.md"
 SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 
-# Names whose last component is a credential: the value must never reach the log dir.
-CREDENTIAL_NAMES = ["LLM_API_KEY", "QWEN3_TTS_BEARER_TOKEN", "SOME_SECRET", "MY_PASSWORD"]
+# Credential names the repo actually carries (read out of `.env_sample`, which is tracked while
+# `.env` is not), each selected by step 0's grep and each needing withholding: their last
+# component is the credential word, which is what the filter's rule is.
+CREDENTIAL_NAMES = [
+    "CHARACTER_IDENTIFICATION_LLM_API_KEY",
+    "LLM_API_KEY",
+    "TTS_API_KEY",
+    "QWEN3_TTS_VOICE_DESIGN_API_KEY",
+    "QWEN3_TTS_CLONE_API_KEY",
+    "QWEN3_TTS_BEARER_TOKEN",
+]
 
 # Names the run or its provenance needs in clear: each one ends in a unit or an object, not
 # in the credential word, so sharing a substring with one (TOKENS, KEYS) must not redact it.
@@ -71,6 +83,70 @@ KNOBS_THE_RUN_READS = [
     "QWEN3_TTS_INFERENCE_MODE",
 ]
 
+# The filter as step 0 carried it before the 2026-11-09 fix: a credential word ANYWHERE in the
+# name withheld the value, which silently swallowed QWEN3_TTS_MAX_NEW_TOKENS. Kept here so the
+# guard can show that case 1 actually bites, after the fact and in this file.
+PREVIOUS_SED_PROGRAM = (
+    r"s/^([A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Za-z0-9_]*)=.*/\1=<value withheld>/"
+)
+
+# A prefix list that dropped TTS_ and LLM_ - what case 2 must catch.
+NARROWER_GREP_PATTERN = "^(QWEN3_TTS|VOICE_DESIGN_)"
+
+# A runbook in which only step 2 states the PATH requirement: exactly the shape that shipped
+# until 2026-11-09, when the step-5 boot inherited it from a sentence inside step 2's comment.
+BOOT_FIXTURE_STEP5_UNSTATED = '''
+# 2. boot the VoiceDesign role - the venv must be on PATH: the wrapper ends in os.execvp("vllm", ...)
+```
+.venv/bin/python scripts/serve_qwen3_tts.py voicedesign
+```
+# 5. stop the VoiceDesign server, boot the base role
+```
+.venv/bin/python scripts/serve_qwen3_tts.py base
+```
+'''
+
+BOOT_FIXTURE_BOTH_STATED = '''
+# 2. boot the VoiceDesign role - the venv must be on PATH: the wrapper ends in os.execvp("vllm", ...)
+```
+.venv/bin/python scripts/serve_qwen3_tts.py voicedesign
+```
+# 5. stop the VoiceDesign server, boot the base role - same venv-on-PATH requirement
+```
+.venv/bin/python scripts/serve_qwen3_tts.py base
+```
+'''
+
+# Range and counts split by a line wrap: the document wraps near 100 columns, so a claim must be
+# found across the break, not only when both halves happen to land on one line.
+RECORD_FIXTURE_WRAPPED = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..2df8083`\n"
+    " (271 added / 42 removed, one file, no code line)\n"
+)
+
+# A record that carries its counts in prose, with no range adjacent to them: nothing here can be
+# re-measured, so case 4 has to say so rather than report ok over an empty list.
+RECORD_FIXTURE_NO_CHECKABLE_CLAIM = (
+    "**What was reviewed:** the handoff commits ab1a0be..2df8083, 271 added and 42 removed\n"
+)
+
+RECORD_FIXTURE_WRONG_COUNTS = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..2df8083` "
+    "(999999 added / 999999 removed, one file)\n"
+)
+
+# A count quoted against an endpoint that moves: HEAD is exactly what rotted in cycles 6 and 7.
+RECORD_FIXTURE_MOVING_ENDPOINT = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..HEAD` "
+    "(271 added / 42 removed, one file)\n"
+)
+
+
+def _handoff_text() -> str:
+    if not HANDOFF.exists():
+        raise AssertionError(f"{HANDOFF.relative_to(REPO_ROOT)} is missing")
+    return HANDOFF.read_text(encoding="utf-8")
+
 
 def _shortstat(shortstat: str, kind: str) -> int:
     """Pull one number out of `git diff --shortstat`'s single line (absent means zero)."""
@@ -78,11 +154,8 @@ def _shortstat(shortstat: str, kind: str) -> int:
     return int(match.group(1)) if match else 0
 
 
-def _step0_pipeline() -> str:
-    """The grep|sed|tee pipeline the runbook's step 0 tells the user to run."""
-    if not HANDOFF.exists():
-        raise AssertionError(f"{HANDOFF.relative_to(REPO_ROOT)} is missing")
-    text = HANDOFF.read_text(encoding="utf-8")
+def step0_filters(text: str) -> tuple[str, str]:
+    """The grep -E pattern and the sed -E program step 0 tells the user to run, read out of the doc."""
     marker = "capture the live .env"
     if marker not in text:
         raise AssertionError(
@@ -94,11 +167,7 @@ def _step0_pipeline() -> str:
         raise AssertionError(
             "the step-0 block no longer contains a grep|sed|tee pipeline into env_snapshot.txt"
         )
-    return match.group(0)
-
-
-def _pipeline_parts() -> tuple[str, str]:
-    pipeline = _step0_pipeline()
+    pipeline = match.group(0)
     grep_match = re.search(r"grep -E '([^']+)'", pipeline)
     sed_match = re.search(r"sed -E '([^']+)'", pipeline)
     if grep_match is None or sed_match is None:
@@ -108,23 +177,40 @@ def _pipeline_parts() -> tuple[str, str]:
     return grep_match.group(1), sed_match.group(1)
 
 
-def case_redaction_keeps_count_knobs() -> None:
-    _, sed_program = _pipeline_parts()
-    stdin = "".join(
-        [f"{name}=sk-not-for-the-log-dir\n" for name in CREDENTIAL_NAMES]
-        + [f"{name}={value}\n" for name, value in PLAIN_NAMES]
-    )
+def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
+    """Run step 0's filter the way the block runs it: grep -E piped into sed -E, in a shell.
+    Quoted with shell single quotes, not Python repr: repr escapes the backslash in the sed
+    backreference and the substitution then writes a literal \\1 instead of the name."""
+    for label, value in (("grep pattern", grep_pattern), ("sed program", sed_program)):
+        if "'" in value:
+            raise AssertionError(
+                f"step 0's {label} contains a single quote, so this guard can no longer place it "
+                "in the shell pipeline the block runs: " + repr(value)
+            )
     proc = subprocess.run(
-        ["sed", "-E", sed_program],
+        ["bash", "-c", f"grep -E '{grep_pattern}' | sed -E '{sed_program}'"],
         input=stdin,
         capture_output=True,
         text=True,
         check=False,
     )
-    if proc.returncode != 0:
-        raise AssertionError(f"step 0's sed -E program does not run: {proc.stderr.strip()}")
+    if proc.returncode not in (0, 1):  # grep exits 1 when it matches nothing: a real outcome, not a crash
+        raise AssertionError(
+            f"step 0's filter did not run (grep pattern {grep_pattern!r}, sed program "
+            f"{sed_program!r}): {proc.stderr.strip()}"
+        )
+    return proc.stdout
+
+
+def check_step0_redaction(grep_pattern: str, sed_program: str) -> None:
+    stdin = "".join(
+        [f"{name}=sk-not-for-the-log-dir\n" for name in CREDENTIAL_NAMES]
+        + [f"{name}={value}\n" for name, value in PLAIN_NAMES]
+    )
     out = dict(
-        line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line
+        line.split("=", 1)
+        for line in _run_step0_pipeline(grep_pattern, sed_program, stdin).splitlines()
+        if "=" in line
     )
 
     leaked = [name for name in CREDENTIAL_NAMES if "<value withheld>" not in out.get(name, "")]
@@ -143,13 +229,16 @@ def case_redaction_keeps_count_knobs() -> None:
         )
 
 
-def case_grep_selects_every_knob_the_run_reads() -> None:
-    grep_pattern, _ = _pipeline_parts()
-    try:
-        compiled = re.compile(grep_pattern)
-    except re.error as exc:
-        raise AssertionError(f"step 0's grep -E pattern does not compile: {exc}")
-    missed = [name for name in KNOBS_THE_RUN_READS if not compiled.match(f"{name}=x")]
+def check_step0_grep_selects_knobs(grep_pattern: str) -> None:
+    """Real grep decides, because real grep is what the block runs: Python's re would accept and
+    match some ERE differently ([[:upper:]] is a character class there and a POSIX one here)."""
+    stdin = "".join(f"{name}=x\n" for name in KNOBS_THE_RUN_READS)
+    kept = {
+        line.split("=", 1)[0]
+        for line in _run_step0_pipeline(grep_pattern, "s/$//", stdin).splitlines()
+        if "=" in line
+    }
+    missed = [name for name in KNOBS_THE_RUN_READS if name not in kept]
     if missed:
         raise AssertionError(
             f"step 0's grep prefix list does not capture {missed}, and the runbook reads those "
@@ -158,93 +247,276 @@ def case_grep_selects_every_knob_the_run_reads() -> None:
         )
 
 
-def case_boot_steps_state_the_path_requirement() -> None:
+def _boot_region(text: str, marker_pattern: str) -> str:
+    """One boot step's own text: its comment block and the command that follows, up to the fence."""
+    match = re.search(marker_pattern, text)
+    if match is None:
+        raise AssertionError(
+            f"the runbook no longer contains a boot step matching {marker_pattern!r}, so the PATH "
+            "requirement the serve wrapper's os.execvp needs is no longer where this guard looks"
+        )
+    fence = text.find("```", match.start())
+    return text[match.start() : fence if fence != -1 else match.start() + 1200]
+
+
+def check_boot_steps_state_the_path(text: str) -> None:
     """The serve wrapper replaces itself with a PATH lookup for `vllm`, so the block's
-    .venv/bin/python form only boots if .venv/bin is already on PATH. If the wrapper ever
-    execs an absolute path instead, the runbook's note about it is stale and must go."""
+    .venv/bin/python form only boots if .venv/bin is already on PATH. Each boot step has to say
+    so in its own comment: a reader at the box is on that step, not on the one before it. If the
+    wrapper ever execs an absolute path instead, the note is stale and must go."""
     wrapper = SERVE_WRAPPER.read_text(encoding="utf-8")
     if 'os.execvp("vllm"' not in wrapper and "os.execvp('vllm'" not in wrapper:
-        return  # wrapper no longer needs a PATH-resolved vllm: the note below is what is stale
-    text = HANDOFF.read_text(encoding="utf-8")
-    marker = "# 2. boot the VoiceDesign role"
-    if marker not in text:
-        raise AssertionError("the runbook no longer has the step-2 boot block this guards")
-    step2 = text[text.index(marker): text.index(marker) + 1200]
-    if not re.search(r"\bPATH\b|activate", step2):
-        raise AssertionError(
-            "the runbook's step 2 boots with .venv/bin/python but does not say that "
-            f"{SERVE_WRAPPER.relative_to(REPO_ROOT)} ends in os.execvp(\"vllm\", ...): without the "
-            "venv on PATH the first GPU step dies on 'vllm executable not found on PATH', whose "
-            "message points at reinstalling, not at activating"
-        )
-
-
-def case_reviewed_range_claims_resolve_in_git() -> None:
-    """A record section that says what it reviewed is the next cycle's only map of what is
-    already reviewed, so its range must resolve and its counts must equal git."""
-    text = HANDOFF.read_text(encoding="utf-8")
-    claims = []
-    for line in text.splitlines():
-        if line.startswith("**What was reviewed:**"):
-            claims.append(("a cycle record's scope claim", line))
-        elif re.search(r"`[0-9a-f]{7,40}\.[.][0-9a-f]{7,40}` \(\d+ added / \d+ removed", line):
-            claims.append(("an inline range-and-counts claim", line))
-    for kind, line in claims:
-        counts = re.search(r"\((\d+) added / (\d+) removed", line)
-        if counts is None:
-            continue  # a scope line that quotes no counts has nothing to check against git
-        stated_added, stated_removed = (int(n) for n in counts.groups())
-        range_match = re.search(r"`([0-9a-f]{7,40})[.][.]([0-9a-f]{7,40})`", line)
-        if range_match is None:
+        return  # wrapper no longer needs a PATH-resolved vllm: the notes below are what is stale
+    for label, marker in (
+        ("step 2 (VoiceDesign boot)", r"# 2\..*boot the VoiceDesign role"),
+        ("step 5 (base-role boot)", r"# 5\..*base role"),
+    ):
+        region = _boot_region(text, marker)
+        if not re.search(r"\bPATH\b|activate|venv/bin on", region):
             raise AssertionError(
-                f"{kind} quotes counts ({stated_added} added / {stated_removed} removed) with no "
-                f"range whose endpoints are both commit shas, so nothing can re-check it: {line[:120]!r}"
+                f"the runbook's {label} boots with .venv/bin/python without saying in its own "
+                f"comment that {SERVE_WRAPPER.relative_to(REPO_ROOT)} ends in "
+                'os.execvp("vllm", ...): without the venv on PATH that step dies on '
+                "'vllm executable not found on PATH', whose message points at reinstalling, not "
+                "at activating - and the reader is standing at this step, not the one before it"
             )
-        rev_range = f"{range_match.group(1)}..{range_match.group(2)}"
+
+
+CLAIM_RE = re.compile(
+    r"`([0-9a-f]{7,40})[.][.]([0-9a-f]{7,40})`"
+    # The counts may sit on the next wrapped line; the gap is bounded so a range cannot pair with
+    # a counts claim several sentences away.
+    r"[\s\S]{0,40}?\((\d+) added / (\d+) removed"
+)
+MOVING_ENDPOINT_RE = re.compile(
+    r"`([0-9a-f]{7,40})[.][.](HEAD|main)`[\s\S]{0,40}?\((\d+) added / (\d+) removed"
+)
+RECORD_HEADER = "**What was reviewed:**"
+
+
+def _record_paragraphs(text: str) -> list[tuple[int, int]]:
+    """Spans (start, end) of each cycle record's scope paragraph, header line included."""
+    spans = []
+    for match in re.finditer(re.escape(RECORD_HEADER), text):
+        end = re.search(r"\n\s*\n|(?=\n#{1,6} )", text[match.start():])
+        spans.append((match.start(), match.start() + (end.start() if end else len(text))))
+    return spans
+
+
+def check_reviewed_range_claims(text: str) -> None:
+    """A record section that says what it reviewed is the next cycle's only map of what is
+    already reviewed, so its range must resolve and its counts must equal git. Scope, stated so
+    the next cycle does not over-trust it: only a range and its counts written next to each other
+    are re-measured, so counts in prose ("seven commits / 361 added") and ranges quoted without
+    counts stay outside this case, and re-measuring assumes the named commits stay reachable."""
+    claims = list(CLAIM_RE.finditer(text))
+    if not claims:
+        raise AssertionError(
+            "no range-and-counts claim of the form `sha..sha` (N added / M removed) was found in "
+            f"{HANDOFF.relative_to(REPO_ROOT)}: this case would have reported ok having compared "
+            "nothing, which is how cycles 6 and 7 each quoted counts against the wrong range"
+        )
+    # Only inside a record's own scope paragraph: the contradictions table deliberately quotes the
+    # wrong `X..HEAD` claims it is recording the death of, and those quotes must stay writable.
+    for start, end in _record_paragraphs(text):
+        moving = MOVING_ENDPOINT_RE.search(text, start, end)
+        if moving:
+            raise AssertionError(
+                f"{moving.group(1)}..{moving.group(2)} is quoted with counts "
+                f"({moving.group(3)} added / {moving.group(4)} removed) in a cycle record: a HEAD "
+                "or main endpoint moves under the sentence, which is exactly how cycles 6 and 7 "
+                "each ended up quoting counts against the wrong range. Pin the endpoint to a sha."
+            )
+
+    checked = 0
+    for claim in claims:
+        stated = (int(claim.group(3)), int(claim.group(4)))
+        rev_range = f"{claim.group(1)}..{claim.group(2)}"
         proc = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "diff", "--shortstat", rev_range],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
-            raise AssertionError(f"{kind} names {rev_range}, which git cannot resolve: {proc.stderr.strip()}")
-        added = _shortstat(proc.stdout, "insertion")
-        removed = _shortstat(proc.stdout, "deletion")
-        if (added, removed) != (stated_added, stated_removed):
+            raise AssertionError(
+                f"the runbook names {rev_range}, which git cannot resolve: {proc.stderr.strip()}"
+            )
+        measured = (_shortstat(proc.stdout, "insertion"), _shortstat(proc.stdout, "deletion"))
+        if measured != stated:
             commit_count = subprocess.run(
                 ["git", "-C", str(REPO_ROOT), "rev-list", "--count", rev_range],
                 capture_output=True, text=True, check=True,
             ).stdout.strip()
             raise AssertionError(
-                f"{kind} says {rev_range} is {stated_added} added / {stated_removed} removed, but "
-                f"git measures {added} added / {removed} removed over {commit_count} commits - that "
-                "range denotes a different set of commits than the counts were taken from"
+                f"the runbook says {rev_range} is {stated[0]} added / {stated[1]} removed, but git "
+                f"measures {measured[0]} added / {measured[1]} removed over {commit_count} commits - "
+                "that range denotes a different set of commits than the counts were taken from"
             )
+        checked += 1
+
+    unbacked = [
+        text[start : start + 80].replace("\n", " ")
+        for start, end in _record_paragraphs(text)
+        if not any(start <= claim.start() < end for claim in claims)
+    ]
+    if unbacked:
+        raise AssertionError(
+            f"{len(unbacked)} cycle record(s) state what they reviewed without a range and counts "
+            f"git can re-measure, so the next cycle cannot tell what is already reviewed: {unbacked}"
+        )
+    if checked < len(claims):
+        raise AssertionError(f"compared {checked} of {len(claims)} claims - the count loop broke")
 
 
-CASES = [
-    ("step 0 redaction keeps count knobs, withholds credentials", case_redaction_keeps_count_knobs),
-    ("step 0 grep captures every knob the runbook reads from it", case_grep_selects_every_knob_the_run_reads),
-    ("step 2/5 boot lines state the PATH the wrapper's execvp needs", case_boot_steps_state_the_path_requirement),
-    ("every cycle record's reviewed range resolves and matches git", case_reviewed_range_claims_resolve_in_git),
+def check_docstring_matches_the_live_cases() -> None:
+    """The header says how many claims this guard checks; it has to agree with the code, or the
+    next agent adds a case that exists or skips one that does not."""
+    docstring = __doc__ or ""
+    stated = re.findall(r"\b(one|two|three|four|five|six|seven|eight)\b(?=\s+(?:claims|cases))", docstring)
+    digits = re.findall(r"(\d+)\s+(?:claims|cases)", docstring)
+    if not stated and not digits:
+        raise AssertionError(
+            "this file's docstring no longer states how many claims it guards, so nothing keeps "
+            "that number in step with LIVE_CASES"
+        )
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+    numbers = [words[w] for w in stated] + [int(d) for d in digits]
+    if any(n != len(LIVE_CASES) for n in numbers):
+        raise AssertionError(
+            f"this file's docstring says {sorted(set(numbers))} claims guarded, LIVE_CASES has "
+            f"{len(LIVE_CASES)} - the prose and the code disagree about what runs"
+        )
+
+
+# The four claims the GPU run consumes.
+def live_step0_redaction() -> None:
+    check_step0_redaction(*step0_filters(_handoff_text()))
+
+
+def live_step0_grep_selection() -> None:
+    check_step0_grep_selects_knobs(step0_filters(_handoff_text())[0])
+
+
+def live_boot_path_notes() -> None:
+    check_boot_steps_state_the_path(_handoff_text())
+
+
+def live_range_claims() -> None:
+    check_reviewed_range_claims(_handoff_text())
+
+
+# Controls: each guard run against a document that must fail it. A guard that passes one of these
+# has stopped biting, which is the failure this file exists to prevent.
+def control_previous_sed_withholds_a_count() -> None:
+    grep_pattern, _ = step0_filters(_handoff_text())
+    _expect_fail(
+        lambda: check_step0_redaction(grep_pattern, PREVIOUS_SED_PROGRAM),
+        "the pre-fix credential filter (a credential word anywhere in the name), which withheld "
+        "QWEN3_TTS_MAX_NEW_TOKENS",
+    )
+
+
+def control_narrower_grep_loses_knobs() -> None:
+    _expect_fail(
+        lambda: check_step0_grep_selects_knobs(NARROWER_GREP_PATTERN),
+        "a prefix list that dropped TTS_ and LLM_",
+    )
+
+
+def control_step5_without_the_note() -> None:
+    _expect_fail(
+        lambda: check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNSTATED),
+        "a runbook where only step 2 states the PATH requirement",
+    )
+    try:
+        check_boot_steps_state_the_path(BOOT_FIXTURE_BOTH_STATED)
+    except AssertionError as exc:
+        raise AssertionError(
+            "the boot guard fails even when both steps state the PATH requirement, so it is "
+            f"looking for something else: {exc}"
+        )
+
+
+def control_record_with_unmeasurable_counts() -> None:
+    _expect_fail(
+        lambda: check_reviewed_range_claims(RECORD_FIXTURE_NO_CHECKABLE_CLAIM),
+        "a record whose counts are prose, with no range adjacent to them",
+    )
+
+
+def control_record_with_wrong_counts() -> None:
+    _expect_fail(
+        lambda: check_reviewed_range_claims(RECORD_FIXTURE_WRONG_COUNTS),
+        "a record whose stated counts disagree with git",
+    )
+
+
+def control_record_with_moving_endpoint() -> None:
+    _expect_fail(
+        lambda: check_reviewed_range_claims(RECORD_FIXTURE_MOVING_ENDPOINT),
+        "a record that quotes counts against a HEAD endpoint",
+    )
+
+
+def control_wrapped_claim_is_still_checked() -> None:
+    try:
+        check_reviewed_range_claims(RECORD_FIXTURE_WRAPPED)
+    except AssertionError as exc:
+        raise AssertionError(
+            "a range and its counts split across a line wrap are not found, so whether a claim "
+            f"is guarded depends on where the document wraps: {exc}"
+        )
+
+
+def _expect_fail(fn, description: str) -> None:
+    try:
+        fn()
+    except AssertionError:
+        return
+    raise AssertionError(
+        f"the guard reported ok against {description}, which it is supposed to reject - the "
+        "protection that fix bought is gone"
+    )
+
+
+LIVE_CASES = [
+    ("step 0 redaction keeps count knobs, withholds credentials", live_step0_redaction),
+    ("step 0 grep (real grep -E) captures every knob the runbook reads from it", live_step0_grep_selection),
+    ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
+    ("every adjacent range-and-counts claim resolves and matches git", live_range_claims),
+]
+
+CONTROLS = [
+    ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
+    ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
+    ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
+    ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
+    ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
+    ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
+    ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
+    ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
 
 def main() -> None:
     results = []
-    for label, fn in CASES:
+    for label, fn in LIVE_CASES + CONTROLS:
         try:
             fn()
-            results.append((label, True, ""))
+            results.append((label, True))
             print(f"  ok    {label}")
         except Exception as exc:  # noqa: BLE001 - report every failure, don't mask it
-            results.append((label, False, str(exc)))
+            results.append((label, False))
             print(f"  FAIL  {label}: {exc}")
 
-    passed = sum(1 for _, ok, _ in results if ok)
-    print(f"\n{passed}/{len(results)} cases passed")
-    if passed != len(results):
+    live_passed = sum(1 for label, ok in results[: len(LIVE_CASES)] if ok)
+    control_passed = sum(1 for label, ok in results[len(LIVE_CASES):] if ok)
+    print(
+        f"\n{live_passed}/{len(LIVE_CASES)} claims checked against the runbook, "
+        f"{control_passed}/{len(CONTROLS)} controls passed"
+    )
+    if live_passed != len(LIVE_CASES) or control_passed != len(CONTROLS):
         sys.exit(1)
-    print("All handoff runbook claim cases passed.")
+    print("All handoff runbook claim cases and controls passed.")
 
 
 if __name__ == "__main__":
