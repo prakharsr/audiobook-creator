@@ -317,6 +317,12 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
         )
 
 
+# How far the promise sentence may run on either side of the phrase that states it: long enough for the
+# runbook's wrapped comment, short enough that a knob named in the NEXT sentence - which promises nothing -
+# cannot be swept into the cross-check.
+PROMISE_SENTENCE_WINDOW = 600
+
+
 def _step0_promised_survivors(text: str) -> list[str]:
     """The knobs step 0's own comment promises stay readable, read out of that sentence.
 
@@ -340,17 +346,27 @@ def _step0_promised_survivors(text: str) -> list[str]:
             "step 0's comment no longer names the knobs it promises survive readable, so nothing "
             "cross-checks that promise against what the block's filter actually keeps"
         )
-    window = text[max(0, idx - 600) : idx]
-    cut = max(window.rfind(". "), window.rfind(".\n"))
-    start = cut + 2 if cut != -1 else 0
+    # The whole promise sentence, on both sides of the phrase. A knob named after "survive readable" is
+    # as much a promise as one named before it; reading only up to the phrase let a rewording drop a knob
+    # out of the cross-check silently, and the case went on reporting ok over half its subject.
+    back = text[max(0, idx - PROMISE_SENTENCE_WINDOW) : idx]
+    cut = max(back.rfind(". "), back.rfind(".\n"))
+    begin = (
+        max(0, idx - PROMISE_SENTENCE_WINDOW) + cut + 2
+        if cut != -1
+        else max(0, idx - PROMISE_SENTENCE_WINDOW)
+    )
+    ahead = text[idx + len(marker) : idx + len(marker) + PROMISE_SENTENCE_WINDOW]
+    stops = [p for p in (ahead.find(". "), ahead.find(".\n")) if p != -1]
+    sentence = text[begin : idx + len(marker) + (min(stops) if stops else len(ahead))]
     # The sentence names the knobs bare, and it also spells the credential words (KEY / TOKEN / ...)
     # in capitals, so the filter for "a knob the block can meet" is membership in `.env_sample`:
     # that is exactly the set the snapshot can contain, and the credential words are not in it.
     defined = env_sample_definitions()
-    names = [n for n in re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", window[start:]) if n in defined]
+    names = [n for n in re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", sentence) if n in defined]
     if not names:
         raise AssertionError(
-            f"the sentence in step 0 that ends {marker!r} names no knob `.env_sample` defines, so "
+            f"the sentence in step 0 that carries {marker!r} names no knob `.env_sample` defines, so "
             "the promise it makes cannot be checked against the filter at all"
         )
     return names
@@ -748,6 +764,34 @@ def control_step0_promised_survivor_that_is_withheld_is_rejected() -> None:
     )
 
 
+def control_promised_knob_named_after_the_phrase_is_still_caught() -> None:
+    """The promise cross-check has to read the whole promise sentence, not the run up to the phrase that
+    states it. This rewords step 0 so the only knob the comment promises that the filter withholds sits
+    after 'survive readable'; if the extractor stops at the phrase, that knob never reaches the name set,
+    `not_kept` is empty, and the case reports ok over half its subject without ever being wrong."""
+    text = _handoff_text().replace(
+        "and TTS_MODEL (the engine, verify-before-acting item 16) survive readable",
+        "survive readable, TTS_API_KEY among them",
+    )
+    if "survive readable, TTS_API_KEY among them" not in text:
+        raise AssertionError(
+            "step 0's promise sentence no longer reads as this control expects, so it is no longer "
+            "measuring the far side of the phrase"
+        )
+    credentials, plain = fixture_from_env_sample(step0_filters(text)[0])
+    promised = _step0_promised_survivors(text)
+    if "TTS_API_KEY" not in promised:
+        raise AssertionError(
+            f"the extractor reads {promised} out of a promise sentence that also names TTS_API_KEY, so a "
+            "knob named after 'survive readable' is outside the cross-check and the case below can "
+            "report ok while checking half the promise"
+        )
+    _expect_fail(
+        lambda: check_fixture_is_the_repos_own(credentials, plain, text),
+        "a step-0 comment whose only promised (withheld) knob sits after 'survive readable'",
+    )
+
+
 def control_runbook_tally_without_the_skip_clause_is_rejected() -> None:
     """The sentence as the runbook wrote it on 2026-11-09: right denominators, no skip clause."""
     stale = (
@@ -884,6 +928,7 @@ CONTROLS = [
     ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
     ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
     ("control: a promised survivor the filter withholds is rejected", control_step0_promised_survivor_that_is_withheld_is_rejected),
+    ("control: a promised survivor named after the phrase is still caught", control_promised_knob_named_after_the_phrase_is_still_caught),
     ("control: a stated tally with no skip clause is rejected", control_runbook_tally_without_the_skip_clause_is_rejected),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
