@@ -1,5 +1,5 @@
 """
-Offline guard for the six claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the seven claims in the WP-B runbook that the GPU run consumes verbatim.
 
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
@@ -11,7 +11,7 @@ the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-The six claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+The seven claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
 it, so a guard that has lost its bite cannot report ok):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
@@ -29,17 +29,27 @@ it, so a guard that has lost its bite cannot report ok):
   4. Each range-and-counts claim about what - a record's range is the next cycle's only map of what is
      a review already covered matches git    already reviewed; a range that denotes a different commit
                                            set sends the next cycle to re-review or to skip.
-  5. The names the redaction case feeds   - a hand-written list passed green while inventing two
-     step 0 are the names `.env_sample`     names this repo has never defined and leaving out a
-     really defines, and the list has teeth  real one, so the filter was tested against names it
-                                            never meets and a whole prefix was untested.
-  6. A commit count quoted in a record is - a `..HEAD` range denotes no fixed commit set: cycle 9 wrote
-     re-measurable, by a pinned range or    "eleven commits" for a span that was nine at that
-     by the sha it was measured at          record's own endpoint and thirteen two commits later.
-  6. A commit count is never quoted against - a `..HEAD` range denotes no fixed commit set, so such a
-     a range that cannot move, unless the    count changes under the next commit and the next cycle
-     same sentence names where it was       re-reviews work it has already reviewed or skips work it
-     measured                              has not.
+  5. The redaction fixture is `.env_sample`'s - a hand-written list passed green while inventing
+     own names, has teeth, and keeps what      two names this repo never defined and leaving out a
+     step 0's comment promises survive         real one, so the filter was tested against names it
+                                              never meets and a whole prefix went untested. The
+                                              names are now derived, so the identity half is true
+                                              by construction: what gives the case bite is the
+                                              teeth conditions and the cross-check against the
+                                              knobs step 0's own comment promises stay readable.
+  6. A commit count quoted at a range with no  - a `..HEAD` range denotes no fixed commit set: cycle
+     fixed endpoint must name the sha it was    9 wrote "eleven commits" for a span that was nine at
+     measured at (scope, stated so the next     that record's own endpoint and thirteen two commits
+     cycle does not over-trust a green run:     later. In scope: a bare number or a spelled number up
+     a bare or spelled count up to fifteen      to fifteen within 120 chars of a backticked
+     within 120 chars of a backticked          `sha..HEAD`, and any bare backticked sha within 200
+     `sha..HEAD`; any bare backticked sha      chars counts as the anchor. Nothing above fifteen is
+     within 200 chars counts as the anchor)    seen, and the guard says so rather than pretending to
+                                              read every count a record could ever write.
+  7. The runbook states the tally line this    - since the skip sentinel landed the runner prints a
+     file really prints, the skip clause        "(N skipped)" clause and still exits 0, while the
+     included, and says a skip is not a        runbook quoted only the two-part line: the next cycle
+     failure                                    would read a correct skip as a failed run.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
@@ -293,12 +303,55 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
         )
 
 
-def check_fixture_is_the_repos_own(credential_names, plain_names) -> None:
+def _step0_promised_survivors(text: str) -> list[str]:
+    """The knobs step 0's own comment promises stay readable, read out of that sentence.
+
+    The name set this case works over is *derived* from `.env_sample` through the block's own grep,
+    so comparing the derived fixture against a freshly derived expectation is an identity and can
+    never fail. This promise is different: it is hand-written prose in the runbook, and it is the
+    only place the runbook says which knobs the snapshot must keep in the clear. Cross-checking it
+    against what the filter really keeps is what gives the case content."""
+    # Scoped to the step-0 block: the same phrase appears in the cycle records, and a guard that
+    # read those would cross-check prose about the promise rather than the promise itself.
+    start = text.find("capture the live .env")
+    if start == -1:
+        raise AssertionError(
+            "the runbook no longer carries the step-0 block, so there is no comment whose promise "
+            "this case can cross-check against the filter"
+        )
+    marker = "survive readable"
+    idx = text.find(marker, start)
+    if idx == -1:
+        raise AssertionError(
+            "step 0's comment no longer names the knobs it promises survive readable, so nothing "
+            "cross-checks that promise against what the block's filter actually keeps"
+        )
+    window = text[max(0, idx - 600) : idx]
+    cut = max(window.rfind(". "), window.rfind(".\n"))
+    start = cut + 2 if cut != -1 else 0
+    # The sentence names the knobs bare, and it also spells the credential words (KEY / TOKEN / ...)
+    # in capitals, so the filter for "a knob the block can meet" is membership in `.env_sample`:
+    # that is exactly the set the snapshot can contain, and the credential words are not in it.
+    defined = env_sample_definitions()
+    names = [n for n in re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", window[start:]) if n in defined]
+    if not names:
+        raise AssertionError(
+            f"the sentence in step 0 that ends {marker!r} names no knob `.env_sample` defines, so "
+            "the promise it makes cannot be checked against the filter at all"
+        )
+    return names
+
+
+def check_fixture_is_the_repos_own(credential_names, plain_names, text: str | None = None) -> None:
     """The redaction case only earns trust over names the block can actually meet, and it only has
     teeth if both kinds are present: a credential to withhold, and a plain name that shares a
-    credential substring (the MAX_NEW_TOKENS class) so a rule keyed on a substring cannot pass."""
+    credential substring (the MAX_NEW_TOKENS class) so a rule keyed on a substring cannot pass.
+    The last check is the one with independent content: the knobs step 0's comment promises stay
+    readable must really be in the keep-list, because that promise is prose and the keep-list is
+    what the block's own filter produces."""
+    text = _handoff_text() if text is None else text
     defined = env_sample_definitions()
-    expected_credentials, expected_plain = fixture_from_env_sample(step0_filters(_handoff_text())[0])
+    expected_credentials, expected_plain = fixture_from_env_sample(step0_filters(text)[0])
 
     invented = [n for n in [*credential_names, *plain_names] if n not in defined]
     missing_credentials = [n for n in expected_credentials if n not in credential_names]
@@ -321,6 +374,15 @@ def check_fixture_is_the_repos_own(credential_names, plain_names) -> None:
         raise AssertionError(
             "no plain name in the fixture shares a credential word, so a filter that withholds on a "
             "substring instead of the name's last component would pass this case unnoticed"
+        )
+    promised = _step0_promised_survivors(text)
+    not_kept = [n for n in promised if n not in plain_names]
+    if not_kept:
+        raise AssertionError(
+            f"step 0's comment promises {not_kept} survive readable into env_snapshot.txt, but the "
+            "filter the block actually runs does not keep them in the clear. The runbook's promise "
+            "and the runbook's filter disagree: a later session will look in the snapshot for a "
+            "knob that is either absent or printed withheld, and it cannot open .env to tell which."
         )
 
 
@@ -528,6 +590,80 @@ def check_docstring_matches_the_live_cases() -> None:
             f"this file's docstring says {sorted(set(numbers))} claims guarded, LIVE_CASES has "
             f"{len(LIVE_CASES)} - the prose and the code disagree about what runs"
         )
+    # The stated total is only half of it: on 2026-11-09 the header said "six claims" while the
+    # enumerated list carried seven entries with two of them numbered 6, and the check above stayed
+    # green because it only ever reads the number in the prose.
+    items = [int(n) for n in re.findall(r"(?m)^  (\d+)\. ", docstring)]
+    if items != list(range(1, len(LIVE_CASES) + 1)):
+        raise AssertionError(
+            f"this file's docstring enumerates the claims as {items}, but LIVE_CASES runs "
+            f"{len(LIVE_CASES)}: the list has to hold exactly one entry per live case, numbered "
+            f"1-{len(LIVE_CASES)} with no repeats, because it is how the next agent maps a claim "
+            "number to the case that guards it"
+        )
+
+
+def check_runbook_states_the_tally_the_runner_prints(text: str) -> None:
+    """The runbook tells the next session which tally line to expect from this file, so the two have
+    to agree in both directions. Since the skip sentinel landed the runner prints an optional
+    "(N skipped)" clause and still exits 0, while the runbook quoted only the two-part line: a
+    session reading a legitimate skip against that sentence calls a passing run a failure."""
+    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    tally_print = re.search(r'print\(\s*f"\\n\{live_passed\}.*?controls passed"\s*\)', src, re.S)
+    if tally_print is None:
+        raise AssertionError(
+            "this file's tally print no longer has the shape this case reads, so the runbook's "
+            "stated line and the runner's real line can no longer be compared"
+        )
+    if "{skip_note}" not in tally_print.group(0):
+        raise AssertionError(
+            "the runner no longer emits a skip clause, so the runbook's stated tally now "
+            "overstates what a run prints - correct the runbook, do not skip this case"
+        )
+
+    # Scoped to the runbook's own status section, which is where the sentence telling the next
+    # session what to expect lives (and the only place a status line may live). The cycle records
+    # below it quote earlier tally shapes as history, and those quotes are not this case's subject.
+    head = text.find("## Next piece of work")
+    if head == -1:
+        raise AssertionError(
+            "the runbook no longer has a 'Next piece of work' section, so there is no single place "
+            "where it states the tally the next session should expect"
+        )
+    section_end = text.find("\n## ", head + 5)
+    section = text[head : section_end if section_end != -1 else len(text)]
+    # Whitespace-flexible: the document wraps near 100 columns, so the quoted line breaks mid-phrase.
+    quote = re.search(r'"([^"]*claims\s+checked\s+against\s+the\s+runbook[^"]*)"', section)
+    if quote is None:
+        raise AssertionError(
+            f"{HANDOFF.relative_to(REPO_ROOT)}'s status section no longer quotes the tally line the "
+            "next session should expect, so there is nothing to compare with what the runner prints"
+        )
+    at = quote.start()
+    shape = " ".join(quote.group(1).split())
+    if re.match(
+        r"^N/\d+ claims checked against the runbook \(\w+ skipped\), M/\d+ controls passed", shape
+    ) is None:
+        raise AssertionError(
+            f'the runbook states the tally as "{shape}", but the runner prints "N/<claims> claims '
+            'checked against the runbook (N skipped), M/<controls> controls passed" once a case\'s '
+            "subject is gone. The stated line has to carry the skip clause where the runner puts "
+            "it, or the next cycle reads a correct skip as a failed run."
+        )
+    denoms = [int(d) for d in re.findall(r"[NM]/(\d+)", shape)]
+    if denoms != [len(LIVE_CASES), len(CONTROLS)]:
+        raise AssertionError(
+            f"the runbook states the tally denominators as {denoms}, but this file runs "
+            f"{len(LIVE_CASES)} claims and {len(CONTROLS)} controls - the runbook and the guard "
+            "disagree about what a green run consists of, so the next cycle cannot tell a complete "
+            "run from a partial one"
+        )
+    window = section[at : at + 400]
+    if "exits 0" not in window and "does not fail" not in window:
+        raise AssertionError(
+            "the runbook states the tally shape but not that a skipped case still passes the run - "
+            "that half is what decides whether the next cycle treats it as a failure"
+        )
 
 
 # The claims the GPU run consumes.
@@ -558,6 +694,10 @@ def live_record_counts_name_their_endpoint() -> None:
     check_record_counts_name_their_endpoint(_handoff_text())
 
 
+def live_runbook_tally_shape() -> None:
+    check_runbook_states_the_tally_the_runner_prints(_handoff_text())
+
+
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
 # has stopped biting, which is the failure this file exists to prevent.
 def control_previous_sed_withholds_a_count() -> None:
@@ -575,6 +715,35 @@ def control_handwritten_credential_fixture_is_rejected() -> None:
         lambda: check_fixture_is_the_repos_own(PREVIOUS_CREDENTIAL_NAMES, PREVIOUS_PLAIN_NAMES),
         "the hand-written credential fixture (two names `.env_sample` never defined, "
         "VOICE_DESIGN_LLM_API_KEY missing)",
+    )
+
+
+def control_step0_promised_survivor_that_is_withheld_is_rejected() -> None:
+    """The one non-identity assertion in the fixture case: step 0's comment promises specific knobs
+    stay readable, and a promise about a name the filter withholds has to fail the case."""
+    text = _handoff_text().replace("and TTS_MODEL (the engine", "and TTS_API_KEY (the credential")
+    if "and TTS_API_KEY (the credential" not in text:
+        raise AssertionError(
+            "step 0's promise sentence no longer reads as this control expects, so it is no longer "
+            "measuring the promise against the filter"
+        )
+    credentials, plain = fixture_from_env_sample(step0_filters(text)[0])
+    _expect_fail(
+        lambda: check_fixture_is_the_repos_own(credentials, plain, text),
+        "a step-0 comment that promises TTS_API_KEY survives readable while its own sed withholds it",
+    )
+
+
+def control_runbook_tally_without_the_skip_clause_is_rejected() -> None:
+    """The sentence as the runbook wrote it on 2026-11-09: right denominators, no skip clause."""
+    stale = (
+        "## Next piece of work\nits tally now reads "
+        f'"N/{len(LIVE_CASES)} claims checked against the runbook, '
+        f'M/{len(CONTROLS)} controls passed"'
+    )
+    _expect_fail(
+        lambda: check_runbook_states_the_tally_the_runner_prints(stale),
+        "the runbook's stated tally with the runner's skip clause left out",
     )
 
 
@@ -675,11 +844,14 @@ LIVE_CASES = [
     ("every adjacent range-and-counts claim resolves and matches git", live_range_claims),
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
     ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
+    ("the runbook states the tally line this file's runner prints, skip clause included", live_runbook_tally_shape),
 ]
 
 CONTROLS = [
     ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
     ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
+    ("control: a promised survivor the filter withholds is rejected", control_step0_promised_survivor_that_is_withheld_is_rejected),
+    ("control: a stated tally with no skip clause is rejected", control_runbook_tally_without_the_skip_clause_is_rejected),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
     ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
