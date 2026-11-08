@@ -39,13 +39,14 @@ it, so a guard that has lost its bite cannot report ok):
                                               knobs step 0's own comment promises stay readable.
   6. A commit count quoted at a range with no  - a `..HEAD` range denotes no fixed commit set: cycle
      fixed endpoint must name the sha it was    9 wrote "eleven commits" for a span that was nine at
-     measured at (scope, stated so the next     that record's own endpoint and thirteen two commits
-     cycle does not over-trust a green run:     later. In scope: a bare number or a spelled number up
-     a bare or spelled count up to fifteen      to fifteen within 120 chars of a backticked
-     within 120 chars of a backticked          `sha..HEAD`, and any bare backticked sha within 200
-     `sha..HEAD`; any bare backticked sha      chars counts as the anchor. Nothing above fifteen is
-     within 200 chars counts as the anchor)    seen, and the guard says so rather than pretending to
-                                              read every count a record could ever write.
+     measured at. Scope, stated so the next     that record's own endpoint and thirteen two commits
+     cycle does not over-trust a green run: a   later. Only a record's own header paragraph is read.
+     digit count of any size up to four digits, A control pins the branch boundary inside the count
+     or a spelled count up to fifteen, within   pattern - the spelled list stops at fifteen, the digit
+     120 chars of a backticked `sha..HEAD`;     branch does not - so a `..HEAD` count above fifteen is
+     a bare backticked sha within 200 chars     visible when written in digits and invisible when
+     is the anchor; only a record's header      spelled, and the prose is not the only record of that.
+     paragraph is read
   7. The runbook states the tally line this    - since the skip sentinel landed the runner prints a
      file really prints, the skip clause        "(N skipped)" clause and still exits 0, while the
      included, and says a skip is not a        runbook quoted only the two-part line: the next cycle
@@ -212,6 +213,19 @@ RECORD_FIXTURE_MOVING_COMMIT_COUNT = (
 RECORD_FIXTURE_MOVING_COUNT_ANCHORED = (
     "**What was reviewed:** the handoff commits of `8d48325..HEAD` - everything landed since cycle 5 cut\n"
     " off at `8d48325`. It was **ten commits** when this sentence was written (at `0118350`).\n"
+)
+
+# The same unanchored count either side of the count pattern's branch boundary: `_COUNT_WORD` is
+# "\d{1,4}|one|...|fifteen", so the spelled list stops at fifteen and the digit branch does not. The
+# docstring used to describe the cap as binding both, which made a record's choice of spelling look
+# like a coverage question when it is not: a record writing "16 commits" is policed.
+RECORD_FIXTURE_DIGIT_COUNT_ABOVE_FIFTEEN = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..HEAD`. That span measures 16 commits\n"
+    " at the time of writing, and the range the review step named is the one reviewed.\n"
+)
+RECORD_FIXTURE_SPELLED_COUNT_ABOVE_FIFTEEN = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..HEAD`. That span measures sixteen\n"
+    " commits at the time of writing, and the range the review step named is the one reviewed.\n"
 )
 
 
@@ -816,6 +830,25 @@ def control_moving_commit_count_without_an_anchor_is_rejected() -> None:
             )
 
 
+def control_count_scope_spelled_stops_at_fifteen_digits_do_not() -> None:
+    """Claim 6's scope boundary as behaviour, not as prose: a digit count of any size up to four
+    characters next to a `..HEAD` range is policed, and a spelled count above fifteen is not. Cycle 11
+    wrote both branches as stopping at fifteen, and the record it wrote in the same breath quotes a
+    count of 19 - which is why the boundary is pinned here rather than described there."""
+    _expect_fail(
+        lambda: check_record_counts_name_their_endpoint(RECORD_FIXTURE_DIGIT_COUNT_ABOVE_FIFTEEN),
+        "a record quoting 16 commits against `ab1a0be..HEAD` with no measured-at sha - the digit "
+        "branch has no fifteen limit, so the case has to reject it",
+    )
+    try:
+        check_record_counts_name_their_endpoint(RECORD_FIXTURE_SPELLED_COUNT_ABOVE_FIFTEEN)
+    except AssertionError as exc:
+        raise AssertionError(
+            "the guard rejects a spelled count above fifteen, so the branch boundary this control "
+            f"pins is gone and the docstring's stated scope is now wrong again: {exc}"
+        )
+
+
 def control_wrapped_claim_is_still_checked() -> None:
     try:
         check_reviewed_range_claims(RECORD_FIXTURE_WRAPPED)
@@ -859,6 +892,7 @@ CONTROLS = [
     ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
     ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
     ("control: an unanchored HEAD commit count is rejected", control_moving_commit_count_without_an_anchor_is_rejected),
+    ("control: spelled counts stop at fifteen, digit counts do not", control_count_scope_spelled_stops_at_fifteen_digits_do_not),
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
