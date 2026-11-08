@@ -151,6 +151,10 @@ BOOT_FIXTURE_STEP5_UNSTATED = '''
 ```
 '''
 
+# A wrapper that execs an absolute path: then the PATH notes are the stale thing, and the boot case
+# has stopped measuring the runbook. The control below insists the runner is told so.
+WRAPPER_WITHOUT_EXECVP = 'def serve(argv):\n    os.execv("/opt/vllm/bin/vllm", argv)\n'
+
 BOOT_FIXTURE_BOTH_STATED = '''
 # 2. boot the VoiceDesign role - the venv must be on PATH: the wrapper ends in os.execvp("vllm", ...)
 ```
@@ -350,14 +354,18 @@ def _boot_region(text: str, marker_pattern: str) -> str:
     return text[match.start() : fence if fence != -1 else match.start() + 1200]
 
 
-def check_boot_steps_state_the_path(text: str) -> None:
+SKIPPED = "not applicable"
+
+
+def check_boot_steps_state_the_path(text: str, wrapper: str | None = None) -> str | None:
     """The serve wrapper replaces itself with a PATH lookup for `vllm`, so the block's
     .venv/bin/python form only boots if .venv/bin is already on PATH. Each boot step has to say
     so in its own comment: a reader at the box is on that step, not on the one before it. If the
-    wrapper ever execs an absolute path instead, the note is stale and must go."""
-    wrapper = SERVE_WRAPPER.read_text(encoding="utf-8")
+    wrapper ever execs an absolute path instead, the note is stale and must go - and the case
+    returns SKIPPED rather than ok, because then it measured nothing about the runbook."""
+    wrapper = SERVE_WRAPPER.read_text(encoding="utf-8") if wrapper is None else wrapper
     if 'os.execvp("vllm"' not in wrapper and "os.execvp('vllm'" not in wrapper:
-        return  # wrapper no longer needs a PATH-resolved vllm: the notes below are what is stale
+        return SKIPPED  # the wrapper no longer needs a PATH-resolved vllm: the notes are what is stale
     for label, marker in (
         ("step 2 (VoiceDesign boot)", r"# 2\..*boot the VoiceDesign role"),
         ("step 5 (base-role boot)", r"# 5\..*base role"),
@@ -371,6 +379,7 @@ def check_boot_steps_state_the_path(text: str) -> None:
                 "'vllm executable not found on PATH', whose message points at reinstalling, not "
                 "at activating - and the reader is standing at this step, not the one before it"
             )
+    return None
 
 
 CLAIM_RE = re.compile(
@@ -537,8 +546,8 @@ def live_fixture_is_the_repos_own() -> None:
     check_fixture_is_the_repos_own(credentials, plain)
 
 
-def live_boot_path_notes() -> None:
-    check_boot_steps_state_the_path(_handoff_text())
+def live_boot_path_notes() -> str | None:
+    return check_boot_steps_state_the_path(_handoff_text())
 
 
 def live_range_claims() -> None:
@@ -574,6 +583,17 @@ def control_narrower_grep_loses_knobs() -> None:
         lambda: check_step0_grep_selects_knobs(NARROWER_GREP_PATTERN),
         "a prefix list that dropped TTS_ and LLM_",
     )
+
+
+def control_boot_guard_reports_a_skip_not_an_ok() -> None:
+    """A wrapper that execs an absolute path makes the PATH notes irrelevant - and then the boot case
+    has measured nothing, so it must report SKIPPED, which the runner shows separately, not `ok`."""
+    outcome = check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNSTATED, WRAPPER_WITHOUT_EXECVP)
+    if outcome != SKIPPED:
+        raise AssertionError(
+            f"with a wrapper that does not exec a PATH-resolved vllm the boot case returned "
+            f"{outcome!r}, and the runner would have printed `ok` for a case that checked nothing"
+        )
 
 
 def control_step5_without_the_note() -> None:
@@ -662,6 +682,7 @@ CONTROLS = [
     ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
+    ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
     ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
     ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
     ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
@@ -675,20 +696,28 @@ def main() -> None:
     results = []
     for label, fn in LIVE_CASES + CONTROLS:
         try:
-            fn()
-            results.append((label, True))
-            print(f"  ok    {label}")
+            outcome = fn()
         except Exception as exc:  # noqa: BLE001 - report every failure, don't mask it
             results.append((label, False))
             print(f"  FAIL  {label}: {exc}")
+            continue
+        if outcome == SKIPPED:
+            results.append((label, "skip"))
+            print(f"  skip  {label}: the code this case guards no longer applies, so it measured nothing")
+        else:
+            results.append((label, True))
+            print(f"  ok    {label}")
 
-    live_passed = sum(1 for label, ok in results[: len(LIVE_CASES)] if ok)
-    control_passed = sum(1 for label, ok in results[len(LIVE_CASES):] if ok)
+    live_results = results[: len(LIVE_CASES)]
+    live_skipped = sum(1 for _, state in live_results if state == "skip")
+    live_passed = sum(1 for _, state in live_results if state is True)
+    control_passed = sum(1 for _, state in results[len(LIVE_CASES):] if state is True)
+    skip_note = f" ({live_skipped} skipped)" if live_skipped else ""
     print(
-        f"\n{live_passed}/{len(LIVE_CASES)} claims checked against the runbook, "
+        f"\n{live_passed}/{len(LIVE_CASES)} claims checked against the runbook{skip_note}, "
         f"{control_passed}/{len(CONTROLS)} controls passed"
     )
-    if live_passed != len(LIVE_CASES) or control_passed != len(CONTROLS):
+    if live_passed + live_skipped != len(LIVE_CASES) or control_passed != len(CONTROLS):
         sys.exit(1)
     print("All handoff runbook claim cases and controls passed.")
 
