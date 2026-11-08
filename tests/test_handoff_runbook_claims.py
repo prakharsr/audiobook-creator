@@ -1,5 +1,5 @@
 """
-Offline guard for the four claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the five claims in the WP-B runbook that the GPU run consumes verbatim.
 
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
@@ -11,7 +11,7 @@ the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-The four claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+The five claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
 it, so a guard that has lost its bite cannot report ok):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
@@ -29,9 +29,15 @@ it, so a guard that has lost its bite cannot report ok):
   4. Each range-and-counts claim about what - a record's range is the next cycle's only map of what is
      a review already covered matches git    already reviewed; a range that denotes a different commit
                                            set sends the next cycle to re-review or to skip.
+  5. The names the redaction case feeds   - a hand-written list passed green while inventing two
+     step 0 are the names `.env_sample`     names this repo has never defined and leaving out a
+     really defines, and the list has teeth  real one, so the filter was tested against names it
+                                            never meets and a whole prefix was untested.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
-would keep passing after the runbook's own line changed.
+would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
+and 5): they are built from `.env_sample` - tracked and readable, unlike `.env` - through the
+document's own grep, so a knob or credential the repo adds is covered the moment it lands.
 """
 
 from __future__ import annotations
@@ -45,10 +51,45 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HANDOFF = REPO_ROOT / "docs" / "prerelease_productionize_implementation_handoff.md"
 SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 
-# Credential names the repo actually carries (read out of `.env_sample`, which is tracked while
-# `.env` is not), each selected by step 0's grep and each needing withholding: their last
-# component is the credential word, which is what the filter's rule is.
-CREDENTIAL_NAMES = [
+ENV_SAMPLE = REPO_ROOT / ".env_sample"
+
+# Step 0's rule: a value is withheld only when the name's last component is a credential word.
+CREDENTIAL_NAME_RE = re.compile(r"(?:\A|[A-Z0-9_]+_)(?:KEY|TOKEN|SECRET|PASSWORD)\Z")
+# The substring a count knob can share with a credential (MAX_NEW_TOKENS) without being one.
+CREDENTIAL_SUBSTRING_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
+
+
+def env_sample_definitions() -> dict[str, str]:
+    """Every NAME=value that `.env_sample` defines. `.env` is read-denied in this sandbox; the
+    sample is tracked, so it is the list of names the block can actually meet."""
+    if not ENV_SAMPLE.exists():
+        raise AssertionError(
+            f"{ENV_SAMPLE.relative_to(REPO_ROOT)} is missing, so no fixture can say what `.env` holds"
+        )
+    return dict(re.findall(r"(?m)^([A-Z0-9_]+)=(.*)$", ENV_SAMPLE.read_text(encoding="utf-8")))
+
+
+def fixture_from_env_sample(grep_pattern: str) -> tuple[list[str], list[str]]:
+    """(credentials, plain knobs) as step 0's own filter sees them: real grep decides which names
+    the snapshot can contain at all, the file's rule decides which of those need withholding."""
+    defs = env_sample_definitions()
+    kept = {
+        line.split("=", 1)[0]
+        for line in _run_step0_pipeline(
+            grep_pattern, "s/$//", "".join(f"{n}=x\n" for n in defs)
+        ).splitlines()
+    }
+    selected = [n for n in defs if n in kept]
+    credentials = [n for n in selected if CREDENTIAL_NAME_RE.match(n)]
+    plain = [n for n in selected if n not in credentials]
+    return credentials, plain
+
+
+# The fixture as it was hand-written before 2026-11-09. It passed while naming LLM_API_KEY and
+# QWEN3_TTS_BEARER_TOKEN, neither of which `.env_sample` has ever defined, and it omitted
+# VOICE_DESIGN_LLM_API_KEY, which `.env_sample` does define and step 0's grep does select. Kept so
+# the control below can show that the derived fixture is what makes claim 5 bite.
+PREVIOUS_CREDENTIAL_NAMES = [
     "CHARACTER_IDENTIFICATION_LLM_API_KEY",
     "LLM_API_KEY",
     "TTS_API_KEY",
@@ -56,15 +97,12 @@ CREDENTIAL_NAMES = [
     "QWEN3_TTS_CLONE_API_KEY",
     "QWEN3_TTS_BEARER_TOKEN",
 ]
-
-# Names the run or its provenance needs in clear: each one ends in a unit or an object, not
-# in the credential word, so sharing a substring with one (TOKENS, KEYS) must not redact it.
-PLAIN_NAMES = [
-    ("QWEN3_TTS_MAX_NEW_TOKENS", "4096"),
-    ("TTS_MODEL", "qwen3-tts"),
-    ("QWEN3_TTS_MAX_NUM_SEQS_STAGE0", "64"),
-    ("QWEN3_TTS_GPU_MEMORY_UTIL_STAGE0", "0.92"),
-    ("TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE", "23"),
+PREVIOUS_PLAIN_NAMES = [
+    "QWEN3_TTS_MAX_NEW_TOKENS",
+    "TTS_MODEL",
+    "QWEN3_TTS_MAX_NUM_SEQS_STAGE0",
+    "QWEN3_TTS_GPU_MEMORY_UTIL_STAGE0",
+    "TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE",
 ]
 
 # Every knob the runbook says it reads out of env_snapshot.txt (item 16's engine choice, the
@@ -202,10 +240,11 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
     return proc.stdout
 
 
-def check_step0_redaction(grep_pattern: str, sed_program: str) -> None:
+def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_names) -> None:
+    defs = env_sample_definitions()
     stdin = "".join(
-        [f"{name}=sk-not-for-the-log-dir\n" for name in CREDENTIAL_NAMES]
-        + [f"{name}={value}\n" for name, value in PLAIN_NAMES]
+        [f"{name}=sk-not-for-the-log-dir\n" for name in credential_names]
+        + [f"{name}={defs[name]}\n" for name in plain_names]
     )
     out = dict(
         line.split("=", 1)
@@ -213,19 +252,50 @@ def check_step0_redaction(grep_pattern: str, sed_program: str) -> None:
         if "=" in line
     )
 
-    leaked = [name for name in CREDENTIAL_NAMES if "<value withheld>" not in out.get(name, "")]
+    leaked = [name for name in credential_names if "<value withheld>" not in out.get(name, "")]
     if leaked:
         raise AssertionError(
             f"step 0 would copy these credential values into ~/tts_bump_logs/: {leaked} - that "
             "snapshot is read back by agent sessions and lives beside the repo's log dir"
         )
 
-    redacted = [name for name, value in PLAIN_NAMES if out.get(name) != value]
+    redacted = [name for name in plain_names if out.get(name) != defs[name]]
     if redacted:
         raise AssertionError(
             f"step 0 withholds non-credential knobs it must keep: {redacted}. Each is a number "
             "or an engine name the render needs, and the baseline's provenance bundle (plan 6.7) "
             "cannot be reconstructed afterwards because no session can open .env."
+        )
+
+
+def check_fixture_is_the_repos_own(credential_names, plain_names) -> None:
+    """The redaction case only earns trust over names the block can actually meet, and it only has
+    teeth if both kinds are present: a credential to withhold, and a plain name that shares a
+    credential substring (the MAX_NEW_TOKENS class) so a rule keyed on a substring cannot pass."""
+    defined = env_sample_definitions()
+    expected_credentials, expected_plain = fixture_from_env_sample(step0_filters(_handoff_text())[0])
+
+    invented = [n for n in [*credential_names, *plain_names] if n not in defined]
+    missing_credentials = [n for n in expected_credentials if n not in credential_names]
+    missing_knobs = [n for n in expected_plain if n not in plain_names]
+    misclassified = [n for n in credential_names if not CREDENTIAL_NAME_RE.match(n)]
+    if invented or missing_credentials or missing_knobs or misclassified:
+        raise AssertionError(
+            f"the redaction fixture is no longer the name set `.env_sample` defines through step 0's "
+            f"grep: invented={invented}, missing credentials={missing_credentials}, missing "
+            f"knobs={missing_knobs}, not credential-shaped={misclassified}. A hand-written list drifts "
+            "from the file it claims to test, which is how two invented names hid a real credential "
+            "(VOICE_DESIGN_LLM_API_KEY) that the prefix list does capture."
+        )
+    if not credential_names or not plain_names:
+        raise AssertionError(
+            "the redaction fixture has no credentials or no knobs to compare, so the case would "
+            "report ok having withheld and kept nothing"
+        )
+    if not any(CREDENTIAL_SUBSTRING_RE.search(n) for n in plain_names):
+        raise AssertionError(
+            "no plain name in the fixture shares a credential word, so a filter that withholds on a "
+            "substring instead of the name's last component would pass this case unnoticed"
         )
 
 
@@ -387,13 +457,20 @@ def check_docstring_matches_the_live_cases() -> None:
         )
 
 
-# The four claims the GPU run consumes.
+# The claims the GPU run consumes.
 def live_step0_redaction() -> None:
-    check_step0_redaction(*step0_filters(_handoff_text()))
+    grep_pattern, sed_program = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(grep_pattern)
+    check_step0_redaction(grep_pattern, sed_program, credentials, plain)
 
 
 def live_step0_grep_selection() -> None:
     check_step0_grep_selects_knobs(step0_filters(_handoff_text())[0])
+
+
+def live_fixture_is_the_repos_own() -> None:
+    credentials, plain = fixture_from_env_sample(step0_filters(_handoff_text())[0])
+    check_fixture_is_the_repos_own(credentials, plain)
 
 
 def live_boot_path_notes() -> None:
@@ -407,11 +484,20 @@ def live_range_claims() -> None:
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
 # has stopped biting, which is the failure this file exists to prevent.
 def control_previous_sed_withholds_a_count() -> None:
-    grep_pattern, _ = step0_filters(_handoff_text())
+    grep_pattern, sed_program = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(grep_pattern)
     _expect_fail(
-        lambda: check_step0_redaction(grep_pattern, PREVIOUS_SED_PROGRAM),
+        lambda: check_step0_redaction(grep_pattern, PREVIOUS_SED_PROGRAM, credentials, plain),
         "the pre-fix credential filter (a credential word anywhere in the name), which withheld "
         "QWEN3_TTS_MAX_NEW_TOKENS",
+    )
+
+
+def control_handwritten_credential_fixture_is_rejected() -> None:
+    _expect_fail(
+        lambda: check_fixture_is_the_repos_own(PREVIOUS_CREDENTIAL_NAMES, PREVIOUS_PLAIN_NAMES),
+        "the hand-written credential fixture (two names `.env_sample` never defined, "
+        "VOICE_DESIGN_LLM_API_KEY missing)",
     )
 
 
@@ -483,10 +569,12 @@ LIVE_CASES = [
     ("step 0 grep (real grep -E) captures every knob the runbook reads from it", live_step0_grep_selection),
     ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
     ("every adjacent range-and-counts claim resolves and matches git", live_range_claims),
+    ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
 ]
 
 CONTROLS = [
     ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
+    ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
     ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
