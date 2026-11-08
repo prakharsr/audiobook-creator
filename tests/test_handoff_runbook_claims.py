@@ -1,5 +1,5 @@
 """
-Offline guard for the five claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the six claims in the WP-B runbook that the GPU run consumes verbatim.
 
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
@@ -11,7 +11,7 @@ the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-The five claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+The six claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
 it, so a guard that has lost its bite cannot report ok):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
@@ -33,6 +33,13 @@ it, so a guard that has lost its bite cannot report ok):
      step 0 are the names `.env_sample`     names this repo has never defined and leaving out a
      really defines, and the list has teeth  real one, so the filter was tested against names it
                                             never meets and a whole prefix was untested.
+  6. A commit count quoted in a record is - a `..HEAD` range denotes no fixed commit set: cycle 9 wrote
+     re-measurable, by a pinned range or    "eleven commits" for a span that was nine at that
+     by the sha it was measured at          record's own endpoint and thirteen two commits later.
+  6. A commit count is never quoted against - a `..HEAD` range denotes no fixed commit set, so such a
+     a range that cannot move, unless the    count changes under the next commit and the next cycle
+     same sentence names where it was       re-reviews work it has already reviewed or skips work it
+     measured                              has not.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
@@ -177,6 +184,20 @@ RECORD_FIXTURE_WRONG_COUNTS = (
 RECORD_FIXTURE_MOVING_ENDPOINT = (
     "**What was reviewed:** the handoff commits of `ab1a0be..HEAD` "
     "(271 added / 42 removed, one file)\n"
+)
+
+# The same rot in the other shape - a commit count instead of an added/removed pair, which case 4's
+# "(N added / M removed)" pattern cannot see. This is cycle 9's record verbatim in spirit.
+RECORD_FIXTURE_MOVING_COMMIT_COUNT = (
+    "**What was reviewed:** the handoff commits of `ab1a0be..HEAD`. The kickoff called that span two\n"
+    " commits; it is **eleven** commits, and the range the review step named is the one reviewed.\n"
+)
+
+# A moving endpoint with the count still re-measurable, because the sentence names the sha it was
+# measured at. Cycle 6's record writes this shape, and the guard must not force it to be rewritten.
+RECORD_FIXTURE_MOVING_COUNT_ANCHORED = (
+    "**What was reviewed:** the handoff commits of `8d48325..HEAD` - everything landed since cycle 5 cut\n"
+    " off at `8d48325`. It was **ten commits** when this sentence was written (at `0118350`).\n"
 )
 
 
@@ -362,6 +383,49 @@ MOVING_ENDPOINT_RE = re.compile(
     r"`([0-9a-f]{7,40})[.][.](HEAD|main)`[\s\S]{0,40}?\((\d+) added / (\d+) removed"
 )
 RECORD_HEADER = "**What was reviewed:**"
+# A commit count next to a range whose endpoint moves. Case 4 above only sees counts written as
+# "(N added / M removed)" against a fixed pair of shas, so "…`X..HEAD` is **eleven** commits…" slipped
+# past it and rotted within one cycle: that span measures nine commits at the record's own endpoint and
+# thirteen by the time the record had two commits behind it.
+_COUNT_WORD = r"\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen"
+MOVING_COMMIT_COUNT_RE = re.compile(
+    rf"`([0-9a-f]{{7,40}})[.][.](HEAD|main)`[\s\S]{{0,120}}?\b(?:{_COUNT_WORD})\b[\s\S]{{0,12}}?\bcommits?\b"
+)
+BACKTICK_TOKEN_RE = re.compile(r"`([^`]*)`")
+HEX_RUN_RE = re.compile(r"[0-9a-f]{7,40}")
+MOVING_ENDPOINT_RE_IN_TOKEN = re.compile(r"[.][.](HEAD|main)\b")
+# How far past the count a "measured at this sha" anchor may sit and still count as pinning it: long
+# enough for the document's wrapped sentences, short enough that a sha from an unrelated sentence two
+# paragraphs on cannot excuse the count.
+ANCHOR_WINDOW = 200
+
+
+def _anchor_after(text: str, start: int) -> str | None:
+    """A backticked sha within ANCHOR_WINDOW of `start` that denotes a fixed commit - the shape that
+    makes a moving-endpoint count re-measurable (cycle 6's record writes exactly this: "…ten commits /
+    428 added when this sentence was written (at `0118350`)")."""
+    for token in BACKTICK_TOKEN_RE.finditer(text, start, start + ANCHOR_WINDOW):
+        body = token.group(1)
+        if HEX_RUN_RE.search(body) and not MOVING_ENDPOINT_RE_IN_TOKEN.search(body):
+            return body
+    return None
+
+
+def check_record_counts_name_their_endpoint(text: str) -> None:
+    """A record is the next cycle's map of what is already reviewed, so a count quoted in it has to be
+    re-measurable: either the range is pinned to a sha, or the sentence names the sha it was measured at."""
+    unanchored = []
+    for start, end in _record_paragraphs(text):
+        for hit in MOVING_COMMIT_COUNT_RE.finditer(text, start, end):
+            if _anchor_after(text, hit.start()) is None:
+                unanchored.append(f"{hit.group(1)}..{hit.group(2)}: {hit.group(0)[:90]!r}")
+    if unanchored:
+        raise AssertionError(
+            f"{len(unanchored)} cycle record(s) quote a commit count against a range that has no fixed "
+            f"endpoint, so the next cycle cannot tell what is already reviewed: {unanchored}. Pin the "
+            "range to a sha (`ab1a0be..9865b2b`, nine commits at this record's endpoint), or name the "
+            "sha the count was measured at inside the same sentence."
+        )
 
 
 def _record_paragraphs(text: str) -> list[tuple[int, int]]:
@@ -481,6 +545,10 @@ def live_range_claims() -> None:
     check_reviewed_range_claims(_handoff_text())
 
 
+def live_record_counts_name_their_endpoint() -> None:
+    check_record_counts_name_their_endpoint(_handoff_text())
+
+
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
 # has stopped biting, which is the failure this file exists to prevent.
 def control_previous_sed_withholds_a_count() -> None:
@@ -543,6 +611,22 @@ def control_record_with_moving_endpoint() -> None:
     )
 
 
+def control_moving_commit_count_without_an_anchor_is_rejected() -> None:
+    _expect_fail(
+        lambda: check_record_counts_name_their_endpoint(RECORD_FIXTURE_MOVING_COMMIT_COUNT),
+        "a record that quotes a commit count against a `..HEAD` range and names no measuring sha",
+    )
+    for label, fixture in (
+        ("a count anchored to the sha it was measured at", RECORD_FIXTURE_MOVING_COUNT_ANCHORED),
+    ):
+        try:
+            check_record_counts_name_their_endpoint(fixture)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"the guard rejects {label}, which is re-measurable and should be allowed: {exc}"
+            )
+
+
 def control_wrapped_claim_is_still_checked() -> None:
     try:
         check_reviewed_range_claims(RECORD_FIXTURE_WRAPPED)
@@ -570,6 +654,7 @@ LIVE_CASES = [
     ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
     ("every adjacent range-and-counts claim resolves and matches git", live_range_claims),
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
+    ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
 ]
 
 CONTROLS = [
@@ -580,6 +665,7 @@ CONTROLS = [
     ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
     ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
     ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
+    ("control: an unanchored HEAD commit count is rejected", control_moving_commit_count_without_an_anchor_is_rejected),
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
