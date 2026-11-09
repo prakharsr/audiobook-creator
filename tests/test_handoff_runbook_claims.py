@@ -537,12 +537,47 @@ def check_record_counts_name_their_endpoint(text: str) -> None:
         )
 
 
+# Each cycle record sits under its own numbered `## Cycle N (...)` heading. The heading is structure
+# rather than prose, so it is the only thing that tells "this document has no records" apart from
+# "the newest cycle headed its record with a label the key cannot find" - the partial case, which is
+# how a record actually goes missing, since the older records keep matching and the scans go on
+# holding spans.
+CYCLE_SECTION_RE = re.compile(r"(?m)^## Cycle (\d+) ")
+ANY_HEADING_RE = re.compile(r"(?m)^#{1,6} ")
+
+
+def _refuse_if_the_newest_record_is_invisible(text: str, spans: list[tuple[int, int]]) -> None:
+    """The newest numbered cycle section has to hold one of the spans, because that section is the
+    record the next cycle reads first and the range-and-counts map it decides from. The empty-list
+    refusal catches a label that stopped matching everywhere; a cycle writing a heading of its own
+    leaves the older records matching, so the newest record is not refused but simply absent from
+    every record-scoped scan - claim 6 entirely, and claim 4's moving-endpoint and unbacked-record
+    halves - while the tally line still reads all claims checked. Text with no numbered section at
+    all has no newest record to locate, so it is left alone here (the synthetic fixtures are that
+    text); the control on this case holds the live document to having the spine, which is where
+    losing it would go unnoticed."""
+    sections = [(int(m.group(1)), m.start()) for m in CYCLE_SECTION_RE.finditer(text)]
+    if not sections:
+        return
+    number, start = max(sections, key=lambda section: section[0])
+    end = min((m.start() for m in ANY_HEADING_RE.finditer(text) if m.start() > start), default=len(text))
+    if not any(start <= span_start < end for span_start, _ in spans):
+        raise AssertionError(
+            f"the newest numbered section, `## Cycle {number}`, holds no {RECORD_HEADER!r} paragraph, "
+            f"so the range and counts of the one record the next cycle reads first went unchecked "
+            "while the tally printed ok: the record key matches the older records, which is why the "
+            "empty-document refusal above cannot catch a single renamed record header"
+        )
+
+
 def _record_paragraphs(text: str) -> list[tuple[int, int]]:
     """Spans (start, end) of each cycle record's scope paragraph, header line included. Refuses to
     hand back an empty list: every caller iterates these spans, so "no spans" is never "this runbook
     has no records" - it is "the header key stopped matching", and each caller would then print ok
     having read a single paragraph. That is the vacuity this file refuses out loud in claims 4 and 8,
-    and it is invisible from the tally line."""
+    and it is invisible from the tally line. A non-empty list is refused below too, for the case the
+    empty list cannot express: the key still matching the older records while the newest one went
+    unfindable."""
     spans = []
     for match in re.finditer(re.escape(RECORD_HEADER), text):
         end = re.search(r"\n\s*\n|(?=\n#{1,6} )", text[match.start():])
@@ -553,6 +588,7 @@ def _record_paragraphs(text: str) -> list[tuple[int, int]]:
             "would have iterated zero paragraphs and reported ok: a record headed some other way is "
             "invisible to this file, and the ranges and counts it pins go unchecked, not absent"
         )
+    _refuse_if_the_newest_record_is_invisible(text, spans)
     return spans
 
 
@@ -1258,6 +1294,38 @@ def control_reworded_record_header_is_rejected() -> None:
     )
 
 
+def control_the_newest_record_reworded_out_of_the_key_is_rejected() -> None:
+    """The refusal that catches a missing record header catches it only when EVERY header is gone.
+    The way a record actually goes missing is narrower and was measured on the live document: reword
+    just the newest record's header and the older ones keep matching, the helper still returns spans,
+    and the newest record - the range-and-counts map the next cycle reads first - drops out of claim 6
+    and out of claim 4's record-scoped halves with the tally line unchanged. So this control rewrites
+    one header, not all of them."""
+    text = _handoff_text()
+    sections = [(int(m.group(1)), m.start()) for m in CYCLE_SECTION_RE.finditer(text)]
+    if not sections:
+        raise AssertionError(
+            "the document holds no numbered `## Cycle N` heading, so this control has no newest "
+            "record to reword - the spine the guard locates records by has been reworded away"
+        )
+    number, start = max(sections, key=lambda section: section[0])
+    at = text.find(RECORD_HEADER, start)
+    if at == -1:
+        raise AssertionError(
+            f"the newest numbered section, `## Cycle {number}`, holds no {RECORD_HEADER!r} header, so "
+            "this control cannot reword one - the document already sits in the state the guard refuses"
+        )
+    mutated = text[:at] + "**What this cycle reviewed:**" + text[at + len(RECORD_HEADER) :]
+    _expect_fail(
+        lambda: check_reviewed_range_claims(mutated),
+        "a runbook whose newest record is headed with a label the key cannot find while the older records match",
+    )
+    _expect_fail(
+        lambda: check_record_counts_name_their_endpoint(mutated),
+        "the same runbook, in the case that re-measures each record's counts",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1299,6 +1367,7 @@ CONTROLS = [
     ("control: fence-line pointers one line off the document's fences are rejected", control_handover_fence_pointers_that_are_off_by_one_are_rejected),
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
+    ("control: the newest record reworded out of the key is rejected, not skipped", control_the_newest_record_reworded_out_of_the_key_is_rejected),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
