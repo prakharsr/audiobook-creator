@@ -26,9 +26,11 @@ it, so a guard that has lost its bite cannot report ok):
      on PATH                                ...), so .venv/bin/python boots only if .venv/bin is on
                                            PATH; the wrapper's own error message blames the install,
                                            and that costs a GPU boot either way it goes wrong.
-  4. Each range-and-counts claim about what - a record's range is the next cycle's only map of what is
-     a review already covered matches git    already reviewed; a range that denotes a different commit
-                                           set sends the next cycle to re-review or to skip.
+  4. Every sha and range the runbook quotes - a record's range is the next cycle's only map of what is
+     has to name a real git object, and the   already reviewed; a range that denotes a different commit
+     counts beside it match git. A quoted   set sends the next cycle to re-review or to skip, and a
+     prefix or pair is read as a pointer      pointer git cannot resolve cannot be re-measured, so the
+                                             next cycle cannot even reach it to correct it.
   5. The redaction fixture is `.env_sample`'s - a hand-written list passed green while inventing
      own names, has teeth, and keeps what      two names this repo never defined and leaving out a
      step 0's comment promises survive         real one, so the filter was tested against names it
@@ -545,6 +547,10 @@ def _record_paragraphs(text: str) -> list[tuple[int, int]]:
 
 
 QUOTED_RANGE_RE = re.compile(r"`([0-9a-f]{7,40})(?:\.\.|…)([0-9a-f]{7,40})…?`")
+# A backticked hex run that ends in an ellipsis with nothing after it: a truncated sha quoted on its
+# own, with no partner to form a range. The runbook writes truncated shas this way whenever it cites
+# one end of a range only, so this is the other half of "a quoted sha has to name a real object".
+QUOTED_SHA_ELLIPSIS_RE = re.compile(r"`([0-9a-f]{7,40})…`")
 
 
 def check_reviewed_range_claims(text: str) -> None:
@@ -613,16 +619,19 @@ def check_reviewed_range_claims(text: str) -> None:
     if checked < len(claims):
         raise AssertionError(f"compared {checked} of {len(claims)} claims - the count loop broke")
 
-    # Endpoint existence, for every quoted range, counted or not. Cycle 18 wrote a reviewBase
-    # prefix one character out (`1f662962…` for `1f62962b…`) into a paragraph whose whole claim was
-    # that it had re-measured that range against git, and the counts-based scan above never saw it:
-    # that form carries no counts and an ellipsis, not two dots. A dead endpoint is not a stale
-    # number that a later run can correct - the next agent cannot reach the range at all.
-    quoted = list(QUOTED_RANGE_RE.finditer(text))
+    # Endpoint existence, for every quoted range and every quoted truncated sha, counted or not.
+    # Cycle 18 wrote a reviewBase prefix one character out (`1f662962…` for `1f62962b…`) into a
+    # paragraph whose whole claim was that it had re-measured that range against git, and the
+    # counts-based scan above never saw it: that form carries no counts and an ellipsis, not two
+    # dots. A dead endpoint is not a stale number that a later run can correct - the next agent
+    # cannot reach the range at all. The dangling form is read here too, because that is exactly how
+    # the runbook quoted the dead pointer: 336ca64 closed the paired shape and left the paired-less
+    # one, which is the one that shipped the defect, reporting ok.
+    quoted = list(QUOTED_RANGE_RE.finditer(text)) + list(QUOTED_SHA_ELLIPSIS_RE.finditer(text))
     if not quoted:
         raise AssertionError(
-            f"no backticked `sha..sha` or `sha…sha` range was found in "
-            f"{HANDOFF.relative_to(REPO_ROOT)}: this endpoint check would have reported ok having "
+            f"no backticked `sha..sha` or `sha…sha` range and no backticked `sha…` prefix was found "
+            f"in {HANDOFF.relative_to(REPO_ROOT)}: this endpoint check would have reported ok having "
             "resolved nothing, which is how a guard goes vacuous without noticing"
         )
     dead = []
@@ -636,9 +645,12 @@ def check_reviewed_range_claims(text: str) -> None:
                 dead.append(f"{hit.group(0)} -> {sha}: {proc.stderr.strip()}")
     if dead:
         raise AssertionError(
-            f"{len(dead)} quoted range(s) name an endpoint git cannot resolve, so the next cycle "
+            f"{len(dead)} quoted sha(s) name an object git cannot resolve, so the next cycle "
             f"cannot re-measure what the record says it measured: {'; '.join(dead)}. A sha is "
-            "written by hand here, and one transposed character still reads like a commit."
+            "written by hand here, and one transposed character still reads like a commit. When a "
+            "record quotes a dead value in order to record the mistake, write it bare - `1f662962`, "
+            "with no ellipsis and no second endpoint - because this case reads a quoted prefix or "
+            "pair as a live pointer, which is what a pointer the next cycle must follow is."
         )
 
 
@@ -1194,6 +1206,24 @@ def control_handover_fence_pointers_that_are_off_by_one_are_rejected() -> None:
     )
 
 
+def control_dead_truncated_sha_quoted_on_its_own_is_rejected() -> None:
+    """A truncated sha quoted by itself, with the ellipsis and no second endpoint. This is the shape
+    cycle 18 actually shipped its dead pointer in - `1f662962…` for `1f62962b…`, one transposed
+    character - and the endpoint scan added by 336ca64 read only ranges with two endpoints inside one
+    pair of backticks, so the quoting form that carried the defect still reported ok."""
+    text = _handoff_text()
+    mutated = text.replace("`1f62962…`", "`1f662962…`")
+    if mutated == text:
+        raise AssertionError(
+            "the runbook no longer quotes the live prefix `1f62962…`, so this control can no longer "
+            "substitute the dead one - the dangling-quote form it guards has been reworded away"
+        )
+    _expect_fail(
+        lambda: check_reviewed_range_claims(mutated),
+        "a truncated sha quoted on its own that names no object in this repository",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1209,7 +1239,7 @@ LIVE_CASES = [
     ("step 0 redaction keeps count knobs, withholds credentials", live_step0_redaction),
     ("step 0 grep (real grep -E) captures every knob the runbook reads from it", live_step0_grep_selection),
     ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
-    ("every range a record quotes names commits git can resolve, and the ones beside counts match git", live_range_claims),
+    ("every backticked sha and range in the document names a real object, and the ones beside counts match git", live_range_claims),
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
     ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
     ("the runbook states the tally line this file's runner prints, skip clause included", live_runbook_tally_shape),
@@ -1233,6 +1263,7 @@ CONTROLS = [
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
     ("control: block counts with no counting rule named beside them are rejected", control_handover_block_counts_without_their_rule_is_rejected),
     ("control: fence-line pointers one line off the document's fences are rejected", control_handover_fence_pointers_that_are_off_by_one_are_rejected),
+    ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
