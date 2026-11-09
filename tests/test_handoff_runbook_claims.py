@@ -545,12 +545,35 @@ def check_record_counts_name_their_endpoint(text: str) -> None:
 # how a record actually goes missing, since the older records keep matching and the scans go on
 # holding spans.
 CYCLE_SECTION_RE = re.compile(r"(?m)^## Cycle (\d+) ")
-# Where a cycle section stops. A heading of a deeper level (### and below) sits INSIDE the section -
-# that is what markdown means, and it is what the record-scoped scans assume, because they find a
-# labelled paragraph wherever it lies and measure it, subheading or not. Ending the section at a
-# heading of ANY level instead cut the section off above such a paragraph and refused a document
-# whose newest record was present, labelled, and about to be read by claims 4 and 6.
-SECTION_END_RE = re.compile(r"(?m)^#{1,2} ")
+# Where a cycle section stops: the next line that opens a heading of the same level or higher. A
+# heading of a deeper level (### and below) sits INSIDE the section - that is what markdown means,
+# and it is what the record-scoped scans assume, because they find a labelled paragraph wherever it
+# lies and measure it, subheading or not. Ending the section at a heading of ANY level instead cut
+# the section off above such a paragraph and refused a document whose newest record was present,
+# labelled, and about to be read by claims 4 and 6.
+# Matched one line at a time, and only outside a fenced block, because a fence is content rather
+# than structure: this document's fenced runbook blocks hold 66 lines that open with "# " (counted
+# on 2026-11-10), the shell-comment spelling of a level-1 heading, so a record that quotes one of
+# those blocks above its own label would be refused as holding no record at all.
+SECTION_END_RE = re.compile(r"#{1,2} ")
+FENCE_LINE_RE = re.compile(r"^[ \t]*`{3,}")
+
+
+def _cycle_section_end(text: str, start: int) -> int:
+    """Where the cycle section opening at `start` ends: the first line after it that opens a heading
+    of that section's level or higher, with everything inside a ``` fence skipped. A fence toggles on
+    any line beginning with three or more backticks (the document holds no ~~~ fences, read on
+    2026-11-10). The walk splits on newline alone rather than with str.splitlines, which also breaks
+    on \\x0b, \\x0c and U+2028 - that would drift these offsets away from the ones every other scan
+    in this file reports, and the offsets are what the newest-record refusal compares spans to."""
+    fenced = False
+    for match in re.finditer(r"[^\n]*\n?", text):
+        offset, line = match.start(), match.group(0)
+        if offset > start and not fenced and SECTION_END_RE.match(line):
+            return offset
+        if FENCE_LINE_RE.match(line):
+            fenced = not fenced
+    return len(text)
 
 
 def _newest_cycle_section(text: str) -> tuple[int, int, int] | None:
@@ -563,8 +586,7 @@ def _newest_cycle_section(text: str) -> tuple[int, int, int] | None:
     if not sections:
         return None
     number, start = max(sections, key=lambda section: section[0])
-    end = min((m.start() for m in SECTION_END_RE.finditer(text) if m.start() > start), default=len(text))
-    return number, start, end
+    return number, start, _cycle_section_end(text, start)
 
 
 def _refuse_if_the_newest_record_is_invisible(text: str, spans: list[tuple[int, int]]) -> None:
@@ -1351,9 +1373,12 @@ def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missin
     heading of a deeper level sits inside its section, and the record-scoped scans find a labelled
     paragraph wherever it lies, so a record written under a `###` subheading is labelled, found, and
     measured - and the refusal that ended the section at any heading printed that the newest section
-    holds no record paragraph while the document sat there with one in it. The must-fail half below
-    keeps the fix from being a mute button: a sibling heading of the same level really does end the
-    section, so a record pushed under one is still refused."""
+    holds no record paragraph while the document sat there with one in it. The same false absence
+    comes from the other direction too: a line inside a ``` fence that merely LOOKS like a
+    same-or-higher-level heading (every shell comment in this runbook's fenced blocks is a level-1
+    heading to a line scan) ends the section just as wrongly, so both shapes are held to passing.
+    The must-fail half below keeps the fix from being a mute button: a sibling heading of the same
+    level really does end the section, so a record pushed under one is still refused."""
     text = _handoff_text()
     section = _newest_cycle_section(text)
     if section is None:
@@ -1370,20 +1395,26 @@ def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missin
             "in the state the guard refuses"
         )
     line_end = text.index("\n", start) + 1
-    subheading = "\n### Notes\n\nA subheading between the heading and its record.\n\n"
-    sheltered = text[:line_end] + subheading + text[line_end:]
-    for fn, what in (
-        (check_reviewed_range_claims, "the case that re-measures what each review covered"),
-        (check_record_counts_name_their_endpoint, "the case that re-measures each record's counts"),
-    ):
-        try:
-            fn(sheltered)
-        except AssertionError as exc:
-            raise AssertionError(
-                f"a heading deeper than the cycle heading was read as the end of its section, so "
-                f"{what} refused a document whose newest record, `## Cycle {number}`, was present, "
-                f"labelled and about to be scanned: {exc}"
-            )
+    sheltering = (
+        ("\n### Notes\n\nA subheading between the heading and its record.\n\n",
+         "a heading deeper than the cycle heading"),
+        ("\n```\n## a heading-shaped line inside a code fence\n```\n\n",
+         "a line shaped like a same-or-higher-level heading inside a ``` fence"),
+    )
+    for inserted, shape in sheltering:
+        sheltered = text[:line_end] + inserted + text[line_end:]
+        for fn, what in (
+            (check_reviewed_range_claims, "the case that re-measures what each review covered"),
+            (check_record_counts_name_their_endpoint, "the case that re-measures each record's counts"),
+        ):
+            try:
+                fn(sheltered)
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"{shape} was read as the end of its section, so {what} refused a document whose "
+                    f"newest record, `## Cycle {number}`, was present, labelled and about to be "
+                    f"scanned: {exc}"
+                )
     sibling = "## A sibling section\n\nInserted above the record, where a same-level heading belongs.\n\n"
     pushed = text[:line_end] + sibling + text[line_end:]
     _expect_fail(
@@ -1435,7 +1466,7 @@ CONTROLS = [
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
     ("control: the newest record reworded out of the key is rejected, not skipped", control_the_newest_record_reworded_out_of_the_key_is_rejected),
-    ("control: a subheading inside the newest cycle section is not read as a missing record", control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record),
+    ("control: a nested heading or a fenced heading-shaped line is not read as a missing record", control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
