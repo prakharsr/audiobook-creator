@@ -12,7 +12,9 @@ the only .env evidence any later session gets.
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
 The eight claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
-it, so a guard that has lost its bite cannot report ok):
+it, so a guard that has lost its bite cannot report ok; where a refusal can itself fire on a legal
+document, the control for it hands the guard that document too and requires it to pass, so over-firing
+is measured as well as under-firing):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
                                            merely contain a credential word: the provenance
@@ -543,7 +545,26 @@ def check_record_counts_name_their_endpoint(text: str) -> None:
 # how a record actually goes missing, since the older records keep matching and the scans go on
 # holding spans.
 CYCLE_SECTION_RE = re.compile(r"(?m)^## Cycle (\d+) ")
-ANY_HEADING_RE = re.compile(r"(?m)^#{1,6} ")
+# Where a cycle section stops. A heading of a deeper level (### and below) sits INSIDE the section -
+# that is what markdown means, and it is what the record-scoped scans assume, because they find a
+# labelled paragraph wherever it lies and measure it, subheading or not. Ending the section at a
+# heading of ANY level instead cut the section off above such a paragraph and refused a document
+# whose newest record was present, labelled, and about to be read by claims 4 and 6.
+SECTION_END_RE = re.compile(r"(?m)^#{1,2} ")
+
+
+def _newest_cycle_section(text: str) -> tuple[int, int, int] | None:
+    """(number, start, end) for the highest-numbered `## Cycle N` section, or None when the document
+    holds no such spine - the shape of the synthetic fixtures, and the shape a wholesale rename of
+    the spine leaves behind. The number, not the position, decides which section is newest: the
+    records are filed out of numeric order (cycle 21 sits above cycle 16), so position would name the
+    wrong one."""
+    sections = [(int(m.group(1)), m.start()) for m in CYCLE_SECTION_RE.finditer(text)]
+    if not sections:
+        return None
+    number, start = max(sections, key=lambda section: section[0])
+    end = min((m.start() for m in SECTION_END_RE.finditer(text) if m.start() > start), default=len(text))
+    return number, start, end
 
 
 def _refuse_if_the_newest_record_is_invisible(text: str, spans: list[tuple[int, int]]) -> None:
@@ -556,11 +577,10 @@ def _refuse_if_the_newest_record_is_invisible(text: str, spans: list[tuple[int, 
     all has no newest record to locate, so it is left alone here (the synthetic fixtures are that
     text); the control on this case holds the live document to having the spine, which is where
     losing it would go unnoticed."""
-    sections = [(int(m.group(1)), m.start()) for m in CYCLE_SECTION_RE.finditer(text)]
-    if not sections:
+    section = _newest_cycle_section(text)
+    if section is None:
         return
-    number, start = max(sections, key=lambda section: section[0])
-    end = min((m.start() for m in ANY_HEADING_RE.finditer(text) if m.start() > start), default=len(text))
+    number, start, end = section
     if not any(start <= span_start < end for span_start, _ in spans):
         raise AssertionError(
             f"the newest numbered section, `## Cycle {number}`, holds no {RECORD_HEADER!r} paragraph, "
@@ -1326,6 +1346,53 @@ def control_the_newest_record_reworded_out_of_the_key_is_rejected() -> None:
     )
 
 
+def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record() -> None:
+    """The newest-record refusal has to hold its fire on a document whose record is present. A
+    heading of a deeper level sits inside its section, and the record-scoped scans find a labelled
+    paragraph wherever it lies, so a record written under a `###` subheading is labelled, found, and
+    measured - and the refusal that ended the section at any heading printed that the newest section
+    holds no record paragraph while the document sat there with one in it. The must-fail half below
+    keeps the fix from being a mute button: a sibling heading of the same level really does end the
+    section, so a record pushed under one is still refused."""
+    text = _handoff_text()
+    section = _newest_cycle_section(text)
+    if section is None:
+        raise AssertionError(
+            "the document holds no numbered `## Cycle N` heading, so this control has no newest "
+            "record to shelter - the spine the guard locates records by has been reworded away"
+        )
+    number, start, end = section
+    at = text.find(RECORD_HEADER, start)
+    if at == -1 or at >= end:
+        raise AssertionError(
+            f"the newest numbered section, `## Cycle {number}`, holds no {RECORD_HEADER!r} paragraph, "
+            "so this control has nothing to shelter behind a subheading - the document already sits "
+            "in the state the guard refuses"
+        )
+    line_end = text.index("\n", start) + 1
+    subheading = "\n### Notes\n\nA subheading between the heading and its record.\n\n"
+    sheltered = text[:line_end] + subheading + text[line_end:]
+    for fn, what in (
+        (check_reviewed_range_claims, "the case that re-measures what each review covered"),
+        (check_record_counts_name_their_endpoint, "the case that re-measures each record's counts"),
+    ):
+        try:
+            fn(sheltered)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"a heading deeper than the cycle heading was read as the end of its section, so "
+                f"{what} refused a document whose newest record, `## Cycle {number}`, was present, "
+                f"labelled and about to be scanned: {exc}"
+            )
+    sibling = "## A sibling section\n\nInserted above the record, where a same-level heading belongs.\n\n"
+    pushed = text[:line_end] + sibling + text[line_end:]
+    _expect_fail(
+        lambda: check_record_counts_name_their_endpoint(pushed),
+        "a runbook whose newest record sits below a same-level heading inserted above it, which ends "
+        "that section for real",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1368,6 +1435,7 @@ CONTROLS = [
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
     ("control: the newest record reworded out of the key is rejected, not skipped", control_the_newest_record_reworded_out_of_the_key_is_rejected),
+    ("control: a subheading inside the newest cycle section is not read as a missing record", control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
