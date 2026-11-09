@@ -538,11 +538,21 @@ def check_record_counts_name_their_endpoint(text: str) -> None:
 
 
 def _record_paragraphs(text: str) -> list[tuple[int, int]]:
-    """Spans (start, end) of each cycle record's scope paragraph, header line included."""
+    """Spans (start, end) of each cycle record's scope paragraph, header line included. Refuses to
+    hand back an empty list: every caller iterates these spans, so "no spans" is never "this runbook
+    has no records" - it is "the header key stopped matching", and each caller would then print ok
+    having read a single paragraph. That is the vacuity this file refuses out loud in claims 4 and 8,
+    and it is invisible from the tally line."""
     spans = []
     for match in re.finditer(re.escape(RECORD_HEADER), text):
         end = re.search(r"\n\s*\n|(?=\n#{1,6} )", text[match.start():])
         spans.append((match.start(), match.start() + (end.start() if end else len(text))))
+    if not spans:
+        raise AssertionError(
+            f"the document holds no {RECORD_HEADER!r} header, so every scan scoped to a cycle record "
+            "would have iterated zero paragraphs and reported ok: a record headed some other way is "
+            "invisible to this file, and the ranges and counts it pins go unchecked, not absent"
+        )
     return spans
 
 
@@ -1224,6 +1234,30 @@ def control_dead_truncated_sha_quoted_on_its_own_is_rejected() -> None:
     )
 
 
+def control_reworded_record_header_is_rejected() -> None:
+    """Every record-scoped scan gets its paragraphs from `_record_paragraphs`. A cycle that heads its
+    record `**Reviewed:**` instead of `**What was reviewed:**` leaves that helper with no spans, and
+    each scan then iterates zero paragraphs and prints ok - claim 6 entirely, and claim 4's
+    moving-endpoint and unbacked-record halves, while the counts half keeps passing because it scans
+    the document rather than the records. No control would have noticed: all eight record fixtures
+    embed the header as a literal, so they track the constant only if someone remembers to."""
+    text = _handoff_text()
+    mutated = text.replace(RECORD_HEADER, "**Reviewed:**")
+    if mutated == text:
+        raise AssertionError(
+            f"the runbook no longer contains {RECORD_HEADER!r}, so this control can no longer reword "
+            "it - the record header this file keys on has already been changed"
+        )
+    _expect_fail(
+        lambda: check_record_counts_name_their_endpoint(mutated),
+        "a runbook whose record paragraphs the header key can no longer find",
+    )
+    _expect_fail(
+        lambda: check_reviewed_range_claims(mutated),
+        "the same runbook, in the case that re-measures what each review covered",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1264,6 +1298,7 @@ CONTROLS = [
     ("control: block counts with no counting rule named beside them are rejected", control_handover_block_counts_without_their_rule_is_rejected),
     ("control: fence-line pointers one line off the document's fences are rejected", control_handover_fence_pointers_that_are_off_by_one_are_rejected),
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
+    ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
