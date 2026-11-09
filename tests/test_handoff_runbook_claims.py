@@ -1344,13 +1344,13 @@ def control_the_newest_record_reworded_out_of_the_key_is_rejected() -> None:
     and out of claim 4's record-scoped halves with the tally line unchanged. So this control rewrites
     one header, not all of them."""
     text = _handoff_text()
-    sections = [(int(m.group(1)), m.start()) for m in CYCLE_SECTION_RE.finditer(text)]
-    if not sections:
+    section = _newest_cycle_section(text)
+    if section is None:
         raise AssertionError(
             "the document holds no numbered `## Cycle N` heading, so this control has no newest "
             "record to reword - the spine the guard locates records by has been reworded away"
         )
-    number, start = max(sections, key=lambda section: section[0])
+    number, start, _ = section
     at = text.find(RECORD_HEADER, start)
     if at == -1:
         raise AssertionError(
