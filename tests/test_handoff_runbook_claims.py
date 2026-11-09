@@ -544,12 +544,18 @@ def _record_paragraphs(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+QUOTED_RANGE_RE = re.compile(r"`([0-9a-f]{7,40})(?:\.\.|…)([0-9a-f]{7,40})…?`")
+
+
 def check_reviewed_range_claims(text: str) -> None:
     """A record section that says what it reviewed is the next cycle's only map of what is
     already reviewed, so its range must resolve and its counts must equal git. Scope, stated so
-    the next cycle does not over-trust it: only a range and its counts written next to each other
-    are re-measured, so counts in prose ("seven commits / 361 added") and ranges quoted without
-    counts stay outside this case, and re-measuring assumes the named commits stay reachable."""
+    the next cycle does not over-trust it: counts in prose ("seven commits / 361 added") stay
+    outside this case, and re-measuring assumes the named commits stay reachable. Two range shapes
+    are read. The `sha..sha` form beside its counts is re-measured against `git diff --shortstat`.
+    Every `sha..sha` or `sha…sha` range quoted in backticks also has to name objects git can
+    resolve, counts beside it or not: a truncated endpoint one character out still reads like a
+    commit to the eye, and the object database is the only thing that says the pointer is dead."""
     claims = list(CLAIM_RE.finditer(text))
     if not claims:
         raise AssertionError(
@@ -606,6 +612,34 @@ def check_reviewed_range_claims(text: str) -> None:
         )
     if checked < len(claims):
         raise AssertionError(f"compared {checked} of {len(claims)} claims - the count loop broke")
+
+    # Endpoint existence, for every quoted range, counted or not. Cycle 18 wrote a reviewBase
+    # prefix one character out (`1f662962…` for `1f62962b…`) into a paragraph whose whole claim was
+    # that it had re-measured that range against git, and the counts-based scan above never saw it:
+    # that form carries no counts and an ellipsis, not two dots. A dead endpoint is not a stale
+    # number that a later run can correct - the next agent cannot reach the range at all.
+    quoted = list(QUOTED_RANGE_RE.finditer(text))
+    if not quoted:
+        raise AssertionError(
+            f"no backticked `sha..sha` or `sha…sha` range was found in "
+            f"{HANDOFF.relative_to(REPO_ROOT)}: this endpoint check would have reported ok having "
+            "resolved nothing, which is how a guard goes vacuous without noticing"
+        )
+    dead = []
+    for hit in quoted:
+        for sha in hit.groups():
+            proc = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "cat-file", "-t", sha],
+                capture_output=True, text=True, check=False,
+            )
+            if proc.returncode != 0:
+                dead.append(f"{hit.group(0)} -> {sha}: {proc.stderr.strip()}")
+    if dead:
+        raise AssertionError(
+            f"{len(dead)} quoted range(s) name an endpoint git cannot resolve, so the next cycle "
+            f"cannot re-measure what the record says it measured: {'; '.join(dead)}. A sha is "
+            "written by hand here, and one transposed character still reads like a commit."
+        )
 
 
 def check_docstring_matches_the_live_cases() -> None:
@@ -1175,7 +1209,7 @@ LIVE_CASES = [
     ("step 0 redaction keeps count knobs, withholds credentials", live_step0_redaction),
     ("step 0 grep (real grep -E) captures every knob the runbook reads from it", live_step0_grep_selection),
     ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
-    ("every adjacent range-and-counts claim resolves and matches git", live_range_claims),
+    ("every range a record quotes names commits git can resolve, and the ones beside counts match git", live_range_claims),
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
     ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
     ("the runbook states the tally line this file's runner prints, skip clause included", live_runbook_tally_shape),
