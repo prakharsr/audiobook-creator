@@ -559,13 +559,43 @@ SECTION_END_RE = re.compile(r"#{1,2} ")
 FENCE_LINE_RE = re.compile(r"^[ \t]*`{3,}")
 
 
+def _refuse_if_a_fence_never_closes(text: str) -> None:
+    """The walk below decides what is content and what is structure by toggling on fence lines, so it
+    depends on every opener having a closer - and that dependency is silent in both directions. An
+    opener with no closer flips the walk's idea of "inside a fence" for every line beneath it, so a
+    real `## ` heading is read as fenced text, the newest cycle section's end - the bound the
+    newest-record refusal compares spans to - becomes the end of the document, and because this file
+    files the older records BELOW the newest, one of their labelled paragraphs satisfies the refusal
+    while the tally still prints every claim checked. So the check runs over the whole document
+    rather than over the span up to the end the walk found: a stray fence that a later fence line
+    toggles back over would leave the found end wrong and the walk's own final state clean."""
+    opened: int | None = None
+    for match in re.finditer(r"[^\n]*\n?", text):
+        if not FENCE_LINE_RE.match(match.group(0)):
+            continue
+        opened = None if opened is not None else match.start()
+    if opened is None:
+        return
+    line_number = text.count("\n", 0, opened) + 1
+    raise AssertionError(
+        f"a ``` fence opens at document line {line_number} and never closes, so the walk cannot tell "
+        "a heading from fenced content below it: the newest cycle section's end becomes the end of "
+        "the document, and since the older cycle records are filed below the newest, the "
+        "newest-record refusal is satisfied by one of theirs and prints ok over a record that was "
+        "never located. Close the fence - the block reaches the box as written here, and an unclosed "
+        "one turns every line beneath it into a code block."
+    )
+
+
 def _cycle_section_end(text: str, start: int) -> int:
     """Where the cycle section opening at `start` ends: the first line after it that opens a heading
     of that section's level or higher, with everything inside a ``` fence skipped. A fence toggles on
     any line beginning with three or more backticks (the document holds no ~~~ fences, read on
-    2026-11-10). The walk splits on newline alone rather than with str.splitlines, which also breaks
-    on \\x0b, \\x0c and U+2028 - that would drift these offsets away from the ones every other scan
-    in this file reports, and the offsets are what the newest-record refusal compares spans to."""
+    2026-11-10), and the parity that toggling assumes is checked before the walk runs, not after.
+    The walk splits on newline alone rather than with str.splitlines, which also breaks on \\x0b,
+    \\x0c and U+2028 - that would drift these offsets away from the ones every other scan in this
+    file reports, and the offsets are what the newest-record refusal compares spans to."""
+    _refuse_if_a_fence_never_closes(text)
     fenced = False
     for match in re.finditer(r"[^\n]*\n?", text):
         offset, line = match.start(), match.group(0)
@@ -1377,6 +1407,11 @@ def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missin
     comes from the other direction too: a line inside a ``` fence that merely LOOKS like a
     same-or-higher-level heading (every shell comment in this runbook's fenced blocks is a level-1
     heading to a line scan) ends the section just as wrongly, so both shapes are held to passing.
+    The walk that skips fenced content trusts the opposite property as well - that every fence it
+    toggles on gets closed - and that trust fails the loud way down but the silent way up, so its
+    must-fail half is here too: an unclosed fence reworded off the newest record must still be
+    refused, not read as a section running to the end of the file with some older record's paragraph
+    inside it.
     The must-fail half below keeps the fix from being a mute button: a sibling heading of the same
     level really does end the section, so a record pushed under one is still refused."""
     text = _handoff_text()
@@ -1422,6 +1457,33 @@ def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missin
         "a runbook whose newest record sits below a same-level heading inserted above it, which ends "
         "that section for real",
     )
+    # The other trust the fence-aware walk leans on: that every fence it toggles on is closed. Opened
+    # above the record and reworded there, an unclosed fence must still be refused - pre-fix it printed
+    # ok on both record-scoped claims, because the section end became the end of the document and cycle
+    # 16's paragraph (filed below cycle 23, as every older record is) fell inside that span.
+    unclosed = text[:line_end] + "```\n# a shell block this record never closes\n" + text[line_end:]
+    header_at = unclosed.find(RECORD_HEADER, line_end)
+    if header_at == -1:
+        raise AssertionError(
+            "the newest numbered section holds no record paragraph once an unclosed fence is opened "
+            "above it, so this control cannot hand the guard that shape - the document already sits "
+            "in the state the guard refuses"
+        )
+    inverted = (
+        unclosed[:header_at]
+        + "**What this cycle reviewed:**"
+        + unclosed[header_at + len(RECORD_HEADER):]
+    )
+    for fn, what in (
+        (check_reviewed_range_claims, "the case that re-measures what each review covered"),
+        (check_record_counts_name_their_endpoint, "the case that re-measures each record's counts"),
+    ):
+        _expect_fail(
+            lambda: fn(inverted),
+            f"a runbook whose newest record is reworded AND has an unclosed ``` fence opened above "
+            f"it, where {what} could print ok only because an older record's labelled paragraph lies "
+            "inside the span the inverted parity produces",
+        )
 
 
 def _expect_fail(fn, description: str) -> None:
@@ -1466,7 +1528,7 @@ CONTROLS = [
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
     ("control: the newest record reworded out of the key is rejected, not skipped", control_the_newest_record_reworded_out_of_the_key_is_rejected),
-    ("control: a nested heading or a fenced heading-shaped line is not read as a missing record", control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record),
+    ("control: a nested heading, a fenced heading-shaped line or an unclosed fence does not hide the newest record", control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missing_record),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
