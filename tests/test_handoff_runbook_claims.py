@@ -52,9 +52,9 @@ it, so a guard that has lost its bite cannot report ok):
      included, and says a skip is not a        runbook quoted only the two-part line: the next cycle
      failure                                    would read a correct skip as a failed run.
   8. The handover section's printed block      - the next session decides from that sentence whether
-     line counts match a re-measurement of      the commands it is about to type are the ones cycle 9
-     the document, each under the rule          handed over, and two cycles mis-read each other by
-     named beside them                          one line per block: a count whose rule is not named
+     counts and fence-line ranges match a       the commands it is about to type are the ones cycle 9
+     re-measurement of the document, each       handed over, and two cycles mis-read each other by
+     under the rule named beside them           one line per block: a count whose rule is not named
                                                 beside it is not a measurement, so the case re-counts
                                                 the fences rather than trusting either cycle.
 
@@ -714,6 +714,15 @@ PRINTED_TOTAL_RE = re.compile(r"\b(\d{2,4})\b\s*(?:\*\*)?\s*(?:content\s+lines|i
 # The rule has to sit in the clause next to the numbers, not merely somewhere in the section: a rule
 # one sentence away is how cycle 13's note read as covering one block while the counts covered six.
 RULE_PROXIMITY = 200
+# The same paragraph points at the fences by document line ("lines 77-80, 369-425, … and 534-540"), and
+# cycle 14's two edits each left those numbers expiring the moment they landed. A run of at least three
+# "N-M" ranges is what that pointer looks like; a lone date ("2026-11-09") is one range, not a run.
+PRINTED_FENCE_PAIRS_RE = re.compile(
+    r"\b\d{1,4}-\d{1,4}(?:\s*,\s*\d{1,4}-\d{1,4})+\s+and\s+\d{1,4}-\d{1,4}\b"
+)
+PAIR_RE = re.compile(r"\d{1,4}-\d{1,4}")
+# Line numbers without a date read as invariants, which is the failure plan-doc-lifecycle exists for.
+ISO_DATE_RE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
 
 
 def _handover_section(text: str) -> str:
@@ -759,6 +768,39 @@ def _block_line_counts(section: str) -> list[int]:
     return counts
 
 
+def _fence_line_pairs(text: str) -> list[tuple[int, int]]:
+    """(open, close) as 1-based DOCUMENT line numbers, for the runbook's own "the fences sit at
+    document lines …" pointer. Same fence-aware, level-aware walk as _handover_section: the runbook's
+    step comments start at column 0 inside the blocks, and the section runs to the next real heading."""
+    lines = text.split("\n")
+    head = next((i for i, ln in enumerate(lines) if ln.startswith("## Next piece of work")), None)
+    if head is None:
+        raise AssertionError(
+            "the runbook no longer has a 'Next piece of work' section, so the fence pointer this "
+            "claim re-measures has no section to point into"
+        )
+    pairs: list[tuple[int, int]] = []
+    open_at: int | None = None
+    in_fence = False
+    for idx in range(head + 1, len(lines)):
+        line = lines[idx]
+        if line.startswith("```"):
+            if open_at is None:
+                open_at = idx
+            else:
+                pairs.append((open_at + 1, idx + 1))
+                open_at = None
+            in_fence = not in_fence
+        elif not in_fence and re.match(r"^#{1,2} ", line):
+            break
+    if open_at is not None:
+        raise AssertionError(
+            "the handover section has a fence that never closes, so its document line numbers "
+            "cannot be re-measured"
+        )
+    return pairs
+
+
 def _sentences(section: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     start = 0
@@ -774,7 +816,10 @@ def check_handover_block_counts_name_their_rule(text: str) -> None:
     and the next session re-measures them before it trusts that the commands are still the ones
     cycle 9 handed over. Two cycles of that sentence disagreed by one line per block - the capture-
     group extraction counts the empty element before each closing fence, the pencil count does not -
-    so the numbers only mean something with the rule that produced them printed beside them."""
+    so the numbers only mean something with the rule that produced them printed beside them. The same
+    sentence also points at the fences by document line, and cycle 14's pointers were a line short for
+    five of the six the moment its own correction commit landed, so those ranges are re-measured
+    against the live document as well, and their sentence has to carry the date they were taken."""
     section = _handover_section(text)
     plain = _block_line_counts(section)
     capture = [c + 1 for c in plain]
@@ -823,6 +868,39 @@ def check_handover_block_counts_name_their_rule(text: str) -> None:
                     f"the handover section states a total of {stated} beside the counts {numbers}, "
                     f"but those counts sum to {sum(expected)} under the rule named beside them"
                 )
+
+    # The pointer half: the section tells the next session which document lines the fences sit on, and
+    # an edit anywhere above them moves them. Cycle 14 published them one line short for five of the
+    # six, then its own one-line correction shifted them once more as it landed, so the ranges are
+    # re-measured against the live document instead of being trusted.
+    live_pairs = _fence_line_pairs(text)
+    printed_pointers = []
+    for match in PRINTED_FENCE_PAIRS_RE.finditer(section):
+        pairs = [tuple(int(n) for n in p.split("-")) for p in PAIR_RE.findall(match.group(0))]
+        if len(pairs) == len(live_pairs):
+            printed_pointers.append((match.start(), match.end(), pairs))
+    if not printed_pointers:
+        raise AssertionError(
+            f"the handover section no longer prints {len(live_pairs)} fence-line ranges, though its "
+            f"blocks sit at {live_pairs} in the document - the pointer telling the next session where "
+            "to re-measure has been reworded away, so it has to hunt for the blocks by heading"
+        )
+    for start, end, pairs in printed_pointers:
+        wrong = [i for i, (p, l) in enumerate(zip(pairs, live_pairs), 1) if p != l]
+        if wrong:
+            raise AssertionError(
+                f"the handover section points at fences {pairs}, but a live scan of the document puts "
+                f"its {len(live_pairs)} blocks at {live_pairs} - {len(wrong)} of {len(live_pairs)} "
+                f"ranges (blocks {wrong}) name prose where the next session expects a fence, which is "
+                "the stale pointer cycle 14 shipped and then re-shipped with its own correction"
+            )
+        span = next((s for s in _sentences(section) if s[0] <= start < s[1]), (start, end))
+        if ISO_DATE_RE.search(section[span[0] : span[1]]) is None:
+            raise AssertionError(
+                f"the handover section prints the fence ranges {pairs} with no date in their sentence "
+                "- line numbers move with every edit above them, so an undated pointer reads to the "
+                "next session as an invariant rather than a reading"
+            )
 
 
 # The claims the GPU run consumes.
@@ -1054,6 +1132,34 @@ def control_handover_block_counts_without_their_rule_is_rejected() -> None:
     )
 
 
+def control_handover_fence_pointers_that_are_off_by_one_are_rejected() -> None:
+    """Claim 8 with every printed fence range moved down one line - the exact drift cycle 14 shipped,
+    then re-shipped with the commit that set out to fix it. The ranges still read like the six blocks
+    they name, so only a scan of the document can say they no longer hold the fences."""
+    text = _handoff_text()
+    live = _fence_line_pairs(text)
+    if not any(
+        len(PAIR_RE.findall(m.group(0))) == len(live)
+        for m in PRINTED_FENCE_PAIRS_RE.finditer(text)
+    ):
+        raise AssertionError(
+            "the runbook no longer prints the handover section's fence ranges, so this control can no "
+            "longer shift them - claim 8's pointer sentence has been reworded away"
+        )
+    shifted = PRINTED_FENCE_PAIRS_RE.sub(
+        lambda m: re.sub(
+            r"(\d{1,4})-(\d{1,4})",
+            lambda p: f"{int(p.group(1)) + 1}-{int(p.group(2)) + 1}",
+            m.group(0),
+        ),
+        text,
+    )
+    _expect_fail(
+        lambda: check_handover_block_counts_name_their_rule(shifted),
+        "a handover section whose printed fence ranges sit one line off where the document's fences are",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1092,6 +1198,7 @@ CONTROLS = [
     ("control: spelled counts stop at fifteen, digit counts do not", control_count_scope_spelled_stops_at_fifteen_digits_do_not),
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
     ("control: block counts with no counting rule named beside them are rejected", control_handover_block_counts_without_their_rule_is_rejected),
+    ("control: fence-line pointers one line off the document's fences are rejected", control_handover_fence_pointers_that_are_off_by_one_are_rejected),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
