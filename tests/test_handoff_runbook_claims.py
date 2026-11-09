@@ -509,6 +509,16 @@ MOVING_ENDPOINT_RE_IN_TOKEN = re.compile(r"[.][.](HEAD|main)\b")
 # enough for the document's wrapped sentences, short enough that a sha from an unrelated sentence two
 # paragraphs on cannot excuse the count.
 ANCHOR_WINDOW = 200
+# The same counts beside ONE commit named by sha, which is the shape a record pins its own work with.
+# CLAIM_RE pairs a range forward to its counts, so `This cycle's own work is `bfa9395…` (2 added /
+# 2 removed, 1 commit, 1 file)` went unmeasured while the sentence next to it claimed the figures were
+# "the ones claim 4 re-measures" - cycle 25 shipped exactly that, and no scanner read the pair.
+COUNTS_PAREN_RE = re.compile(r"\((\d+) added / (\d+) removed")
+BARE_SHA_TOKEN_RE = re.compile(r"[0-9a-f]{7,40}")
+RANGE_TOKEN_RE = re.compile(r"[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}")
+# How far back of the parenthesis an owning token may sit and still own it: long enough for the
+# document's wrapped sentences, short enough that a sha from the previous sentence cannot be blamed.
+OWNER_WINDOW = 60
 
 
 def _anchor_after(text: str, start: int) -> str | None:
@@ -520,6 +530,45 @@ def _anchor_after(text: str, start: int) -> str | None:
         if HEX_RUN_RE.search(body) and not MOVING_ENDPOINT_RE_IN_TOKEN.search(body):
             return body
     return None
+
+
+def _counts_owner(text: str, paren_at: int) -> str | None:
+    """The backticked sha or range that the counts parenthesis at `paren_at` belongs to: the nearest
+    such token ENDING within OWNER_WINDOW before it. Read backwards rather than forwards because the
+    document already holds the adjacency that would fool a forward scan - one older record writes a
+    bare sha, then a range, then that range's counts, and a forward pairing would hand those counts
+    to the bare sha (measured 2026-11-10 at document line 2542)."""
+    owner: str | None = None
+    owner_end = -1
+    for token in BACKTICK_TOKEN_RE.finditer(text, max(0, paren_at - OWNER_WINDOW), paren_at):
+        body = token.group(1)
+        if not (BARE_SHA_TOKEN_RE.fullmatch(body) or RANGE_TOKEN_RE.fullmatch(body)):
+            continue
+        if token.end() > owner_end:
+            owner, owner_end = body, token.end()
+    return owner
+
+
+def _commit_own_counts(sha: str) -> tuple[str, tuple[int, int] | None]:
+    """What git says one commit changed, as ("counts", (added, removed)), or ("merge", None) when the
+    commit has more than one parent - git reports a merge's own diff as empty or combined depending on
+    how it was made, so counts beside a merge sha always mean the range, which the range half measures
+    - or ("dead", None) when the sha names no object this repository holds."""
+    parents = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "rev-list", "--parents", "-n", "1", sha],
+        capture_output=True, text=True, check=False,
+    )
+    if parents.returncode != 0:
+        return "dead", None
+    if len(parents.stdout.split()) > 2:
+        return "merge", None
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show", "--shortstat", "--format=", "-1", sha],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        return "dead", None
+    return "counts", (_shortstat(proc.stdout, "insertion"), _shortstat(proc.stdout, "deletion"))
 
 
 def check_record_counts_name_their_endpoint(text: str) -> None:
@@ -677,6 +726,10 @@ def check_reviewed_range_claims(text: str) -> None:
     the next cycle does not over-trust it: counts in prose ("seven commits / 361 added") stay
     outside this case, and re-measuring assumes the named commits stay reachable. Two range shapes
     are read. The `sha..sha` form beside its counts is re-measured against `git diff --shortstat`.
+    Counts beside ONE backticked sha are the same claim in the other shape - that is how a record
+    pins its own work - and they are re-measured against `git show --shortstat` for that commit, with
+    merges skipped for the reason stated on `_commit_own_counts` and a sha that names no object
+    refused rather than skipped, because a ledger whose own pointer is dead cannot be re-opened.
     Every `sha..sha` or `sha…sha` range quoted in backticks also has to name objects git can
     resolve, counts beside it or not: a truncated endpoint one character out still reads like a
     commit to the eye, and the object database is the only thing that says the pointer is dead."""
@@ -723,6 +776,38 @@ def check_reviewed_range_claims(text: str) -> None:
                 "that range denotes a different set of commits than the counts were taken from"
             )
         checked += 1
+
+    # Counts beside one commit, in the shape a record pins its own work with. Cycle 25 wrote "This
+    # cycle's own work is `bfa9395…` (2 added / 2 removed, 1 commit, 1 file) and this record … adds
+    # one paragraph": the figures beside the sha were true, and the sentence about the rest of the
+    # cycle was not - two commits landed after that record, neither of them a paragraph. Nothing read
+    # those figures at all, so the next cycle inherited a ledger of three commits for a cycle of four.
+    dead_owned: list[str] = []
+    for hit in COUNTS_PAREN_RE.finditer(text):
+        owner = _counts_owner(text, hit.start())
+        if owner is None or ".." in owner:
+            continue  # a range owns these counts, and the loop above has already measured it
+        stated = (int(hit.group(1)), int(hit.group(2)))
+        kind, measured = _commit_own_counts(owner)
+        if kind == "merge":
+            continue
+        if kind == "dead":
+            dead_owned.append(f"`{owner}` ({stated[0]} added / {stated[1]} removed)")
+            continue
+        if measured != stated:
+            raise AssertionError(
+                f"the runbook says {owner} is {stated[0]} added / {stated[1]} removed, but "
+                f"`git show --shortstat {owner}` measures {measured[0]} added / {measured[1]} removed "
+                "for that one commit. A record's own-work figures are the next cycle's ledger of what "
+                "is already reviewed, and beside a single sha this is the only thing that re-measures "
+                "them - a range half cannot see past the one sha in backticks."
+            )
+    if dead_owned:
+        raise AssertionError(
+            f"{len(dead_owned)} count claim(s) sit beside a sha git cannot resolve: {dead_owned}. The "
+            "next cycle can neither re-measure them nor reach the commit they describe, which is the "
+            "shape a hand-written sha rots into - one transposed character still reads like a pointer."
+        )
 
     unbacked = [
         text[start : start + 80].replace("\n", " ")
@@ -1226,6 +1311,52 @@ def control_record_with_wrong_counts() -> None:
     )
 
 
+def control_record_with_wrong_single_sha_counts_is_rejected() -> None:
+    """The other shape a count claim comes in: figures beside ONE sha, which is how a record pins its
+    own work. Cycle 25 wrote its own-work figures that way; the pair was true and the sentence about
+    the rest of the cycle was false, and nothing read the pair at all, so the next cycle inherited a
+    ledger of three commits for a cycle of four. Mutates the live document's own claim rather than a
+    hand-written fixture - a synthetic sha would prove only that the pattern matches, not that the
+    figures the runbook prints are the ones under guard - and pins the refusal by sha, because
+    `_expect_fail` accepts any AssertionError and a red from another half of this case would hide an
+    unmeasured pair."""
+    text = _handoff_text()
+    at: int | None = None
+    sha = ""
+    for hit in COUNTS_PAREN_RE.finditer(text):
+        owner = _counts_owner(text, hit.start())
+        if owner and ".." not in owner:
+            at, sha = hit.start(), owner
+            break
+    if at is None:
+        raise AssertionError(
+            "the runbook nowhere states counts beside a single sha, so this control cannot mutate one: "
+            "the own-work shape has been reworded out of every record, and the half that reads it "
+            "should be re-scoped rather than left reporting ok over an empty scan"
+        )
+    stated = text[at + 1 : text.index(" added", at)]
+    mutated = text[:at] + text[at:].replace(f"({stated} added", f"({int(stated) + 1} added", 1)
+    if mutated == text:
+        raise AssertionError(
+            f"the counts beside `{sha}` no longer open with \"({stated} added\", so the substitution "
+            "found nothing to change and this control measured nothing"
+        )
+    try:
+        check_reviewed_range_claims(mutated)
+    except AssertionError as exc:
+        if sha not in str(exc):
+            raise AssertionError(
+                f"the mutated own-work claim was refused, but not for `{sha}`: {exc}. A refusal from "
+                "another half of this case would let the own-work pair go unmeasured while the tally "
+                "still prints red"
+            )
+        return
+    raise AssertionError(
+        f"the guard reported ok with `{sha}`'s own-work counts moved from {stated} added to "
+        f"{int(stated) + 1} added - the figures a record prints beside its own sha are unmeasured again"
+    )
+
+
 def control_record_with_moving_endpoint() -> None:
     _expect_fail(
         lambda: check_reviewed_range_claims(RECORD_FIXTURE_MOVING_ENDPOINT),
@@ -1519,6 +1650,7 @@ CONTROLS = [
     ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
     ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
     ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
+    ("control: a record's own-work counts beside one sha, moved by one, are rejected by name", control_record_with_wrong_single_sha_counts_is_rejected),
     ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
     ("control: an unanchored HEAD commit count is rejected", control_moving_commit_count_without_an_anchor_is_rejected),
     ("control: spelled counts stop at fifteen, digit counts do not", control_count_scope_spelled_stops_at_fifteen_digits_do_not),
