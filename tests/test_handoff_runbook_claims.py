@@ -533,14 +533,26 @@ def _anchor_after(text: str, start: int) -> str | None:
 
 
 def _counts_owner(text: str, paren_at: int) -> str | None:
-    """The backticked sha or range that the counts parenthesis at `paren_at` belongs to: the nearest
-    such token ENDING within OWNER_WINDOW before it. Read backwards rather than forwards because the
-    document already holds the adjacency that would fool a forward scan - one older record writes a
-    bare sha, then a range, then that range's counts, and a forward pairing would hand those counts
-    to the bare sha (measured 2026-11-10 at document line 2542)."""
+    """The backticked sha or range that the counts parenthesis at `paren_at` belongs to: the last such
+    token ENDING within OWNER_WINDOW of it. Read from the counts backwards rather than from the sha
+    forwards because the document already holds the adjacency that would fool a forward scan - one
+    older record writes a bare sha, then a range, then that range's counts, and a forward pairing
+    hands those counts to the bare sha (measured 2026-11-10 at document line 2542).
+
+    Tokens are enumerated over the WHOLE document and filtered on where they END, not searched inside
+    the window: a scan that starts mid-token pairs that token's CLOSING backtick with the next opening
+    one and reads the prose between them as the token, which on this helper's first run turned a real
+    own-work claim into an unowned one (measured 2026-11-10 on `a3097e8…`: the window opened 17
+    characters into the sha, and the token it found was " and "). Filtering on the end position also
+    means a long `sha..sha` owner is still recognised rather than missed, so its counts stay with the
+    range half that measures them."""
     owner: str | None = None
     owner_end = -1
-    for token in BACKTICK_TOKEN_RE.finditer(text, max(0, paren_at - OWNER_WINDOW), paren_at):
+    for token in BACKTICK_TOKEN_RE.finditer(text):
+        if token.start() > paren_at:
+            break
+        if not (paren_at - OWNER_WINDOW <= token.end() <= paren_at):
+            continue
         body = token.group(1)
         if not (BARE_SHA_TOKEN_RE.fullmatch(body) or RANGE_TOKEN_RE.fullmatch(body)):
             continue
