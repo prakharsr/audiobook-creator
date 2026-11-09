@@ -1,5 +1,5 @@
 """
-Offline guard for the seven claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the eight claims in the WP-B runbook that the GPU run consumes verbatim.
 
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
@@ -11,7 +11,7 @@ the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-The seven claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+The eight claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
 it, so a guard that has lost its bite cannot report ok):
   1. Step 0's redaction keeps the knobs   - the credential filter must withhold names that
      the render's provenance needs          ARE credentials and must not withhold names that
@@ -51,6 +51,12 @@ it, so a guard that has lost its bite cannot report ok):
      file really prints, the skip clause        "(N skipped)" clause and still exits 0, while the
      included, and says a skip is not a        runbook quoted only the two-part line: the next cycle
      failure                                    would read a correct skip as a failed run.
+  8. The handover section's printed block      - the next session decides from that sentence whether
+     line counts match a re-measurement of      the commands it is about to type are the ones cycle 9
+     the document, each under the rule          handed over, and two cycles mis-read each other by
+     named beside them                          one line per block: a count whose rule is not named
+                                                beside it is not a measurement, so the case re-counts
+                                                the fences rather than trusting either cycle.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
@@ -696,6 +702,129 @@ def check_runbook_states_the_tally_the_runner_prints(text: str) -> None:
         )
 
 
+# --- Claim 8: the handover section's printed per-block line counts --------------------------
+
+# The two ways the block counts have actually been taken. "Between each fence pair" is the pencil
+# count; "the empty element before the closing fence" is what a capture-group extraction adds, which
+# is how cycles 12 and 13 came to one line per block more than anyone re-measuring by hand.
+PLAIN_COUNT_RULE_RE = re.compile(r"between (?:each|the|all)\s+fenc", re.I)
+CAPTURE_COUNT_RULE_RE = re.compile(r"before the closing fence", re.I)
+PRINTED_COUNT_LIST_RE = re.compile(r"\d{1,3}(?:,\s*\d{1,3}){2,}(?:\s+and\s+\d{1,3})?")
+PRINTED_TOTAL_RE = re.compile(r"\b(\d{2,4})\b\s*(?:\*\*)?\s*(?:content\s+lines|in all)", re.I)
+# The rule has to sit in the clause next to the numbers, not merely somewhere in the section: a rule
+# one sentence away is how cycle 13's note read as covering one block while the counts covered six.
+RULE_PROXIMITY = 200
+
+
+def _handover_section(text: str) -> str:
+    """The handover section, fence-aware: the runbook's step comments start with '# ' and sit INSIDE
+    its blocks, so a naive heading scan ends the section at step 0."""
+    head = text.find("## Next piece of work")
+    if head == -1:
+        raise AssertionError(
+            "the runbook no longer has a 'Next piece of work' section, so the handover block whose "
+            "line counts this claim pins has nowhere to state them"
+        )
+    kept: list[str] = []
+    in_fence = False
+    for line in text[head:].split("\n")[1:]:
+        if line.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and re.match(r"^#{1,2} ", line):
+            break
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _block_line_counts(section: str) -> list[int]:
+    counts: list[int] = []
+    open_at: int | None = None
+    for idx, line in enumerate(section.split("\n")):
+        if line.startswith("```"):
+            if open_at is None:
+                open_at = idx
+            else:
+                counts.append(idx - open_at - 1)
+                open_at = None
+    if open_at is not None:
+        raise AssertionError(
+            "the handover section has a fence that never closes, so its blocks cannot be counted "
+            "and its printed counts cannot be re-measured"
+        )
+    if not counts:
+        raise AssertionError(
+            "the handover section has no fenced blocks, so it carries no command block for this "
+            "claim to re-measure"
+        )
+    return counts
+
+
+def _sentences(section: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in re.finditer(r"(?<=[.!?])\s+", section):
+        spans.append((start, match.start()))
+        start = match.end()
+    spans.append((start, len(section)))
+    return spans
+
+
+def check_handover_block_counts_name_their_rule(text: str) -> None:
+    """The section that hands the command block to the box prints one line count per fenced block,
+    and the next session re-measures them before it trusts that the commands are still the ones
+    cycle 9 handed over. Two cycles of that sentence disagreed by one line per block - the capture-
+    group extraction counts the empty element before each closing fence, the pencil count does not -
+    so the numbers only mean something with the rule that produced them printed beside them."""
+    section = _handover_section(text)
+    plain = _block_line_counts(section)
+    capture = [c + 1 for c in plain]
+    readings = [
+        (plain, PLAIN_COUNT_RULE_RE, "counting the lines strictly between each fence pair"),
+        (capture, CAPTURE_COUNT_RULE_RE, "counting the empty element before each closing fence"),
+    ]
+
+    printed = []
+    for match in PRINTED_COUNT_LIST_RE.finditer(section):
+        numbers = [int(n) for n in re.findall(r"\d{1,3}", match.group(0))]
+        if len(numbers) == len(plain):
+            printed.append((match.start(), match.end(), numbers))
+    if not printed:
+        raise AssertionError(
+            f"the handover section no longer prints a list of {len(plain)} per-block line counts, "
+            f"though its {len(plain)} fenced blocks measure {plain} between the fences - the "
+            "sentence this claim pins has been reworded away, so a later edit to any block would go "
+            "unnoticed by the session reading it"
+        )
+
+    for start, end, numbers in printed:
+        for expected, rule_re, rule_name in readings:
+            if numbers == expected:
+                break
+        else:
+            raise AssertionError(
+                f"the handover section prints the block counts {numbers}, but a live count of its "
+                f"{len(plain)} fenced blocks gives {plain} between the fences, or {capture} when the "
+                "element before each closing fence is counted too - the printed numbers no longer "
+                "describe the document a session would run"
+            )
+        window = section[max(0, start - RULE_PROXIMITY) : end + RULE_PROXIMITY]
+        if rule_re.search(window) is None:
+            raise AssertionError(
+                f"the handover section prints {numbers}, which matches {rule_name}, but names no "
+                f"such rule within {RULE_PROXIMITY} characters of the numbers. The next session "
+                "counts the other way, gets a different figure, and re-opens a measurement that was "
+                "already made - which is the false contradiction cycles 12 and 13 each spent a pass "
+                "on."
+            )
+        span = next((s for s in _sentences(section) if s[0] <= start < s[1]), (start, end))
+        for stated in (int(t) for t in PRINTED_TOTAL_RE.findall(section[span[0] : span[1]])):
+            if stated != sum(expected):
+                raise AssertionError(
+                    f"the handover section states a total of {stated} beside the counts {numbers}, "
+                    f"but those counts sum to {sum(expected)} under the rule named beside them"
+                )
+
+
 # The claims the GPU run consumes.
 def live_step0_redaction() -> None:
     grep_pattern, sed_program = step0_filters(_handoff_text())
@@ -726,6 +855,10 @@ def live_record_counts_name_their_endpoint() -> None:
 
 def live_runbook_tally_shape() -> None:
     check_runbook_states_the_tally_the_runner_prints(_handoff_text())
+
+
+def live_handover_block_counts() -> None:
+    check_handover_block_counts_name_their_rule(_handoff_text())
 
 
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
@@ -903,6 +1036,24 @@ def control_wrapped_claim_is_still_checked() -> None:
         )
 
 
+def control_handover_block_counts_without_their_rule_is_rejected() -> None:
+    """Claim 8 with both counting rules struck out: the printed counts still match a real
+    measurement exactly, so a case that only compared numbers would stay green on a sentence that no
+    longer tells anyone which measurement it printed."""
+    text = _handoff_text()
+    mutated = CAPTURE_COUNT_RULE_RE.sub("at the block boundary", text)
+    mutated = PLAIN_COUNT_RULE_RE.sub("somewhere in the runbook", mutated)
+    if mutated == text:
+        raise AssertionError(
+            "neither counting rule appears in the runbook any more, so this control can no longer "
+            "delete one - claim 8's sentence has stopped naming how it counts at all"
+        )
+    _expect_fail(
+        lambda: check_handover_block_counts_name_their_rule(mutated),
+        "a handover section whose printed block counts name no counting rule beside them",
+    )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -922,6 +1073,7 @@ LIVE_CASES = [
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
     ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
     ("the runbook states the tally line this file's runner prints, skip clause included", live_runbook_tally_shape),
+    ("the handover block's printed line counts match a re-measurement, rule named beside them", live_handover_block_counts),
 ]
 
 CONTROLS = [
@@ -939,6 +1091,7 @@ CONTROLS = [
     ("control: an unanchored HEAD commit count is rejected", control_moving_commit_count_without_an_anchor_is_rejected),
     ("control: spelled counts stop at fifteen, digit counts do not", control_count_scope_spelled_stops_at_fifteen_digits_do_not),
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
+    ("control: block counts with no counting rule named beside them are rejected", control_handover_block_counts_without_their_rule_is_rejected),
     ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
 ]
 
