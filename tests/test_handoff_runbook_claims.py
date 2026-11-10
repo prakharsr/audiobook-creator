@@ -1,5 +1,5 @@
 """
-Offline guard for the eight claims in the WP-B runbook that the GPU run consumes verbatim.
+Offline guard for the nine claims in the WP-B runbook that the GPU run consumes verbatim.
 
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
@@ -11,7 +11,7 @@ the only .env evidence any later session gets.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
-The eight claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
+The nine claims (CONTROLS below re-check each guard against a synthetic document that MUST fail
 it, so a guard that has lost its bite cannot report ok; where a refusal can itself fire on a legal
 document, the control for it hands the guard that document too and requires it to pass, so over-firing
 is measured as well as under-firing):
@@ -61,6 +61,16 @@ is measured as well as under-firing):
      under the rule named beside them           one line per block: a count whose rule is not named
                                                 beside it is not a measurement, so the case re-counts
                                                 the fences rather than trusting either cycle.
+  9. The seed probe's cited range covers  - the newest record's handover paragraph is the text a
+     the probe the script runs                  later cycle copies when it re-hands the block over,
+                                                and it is also the paragraph that explains why
+                                                `--multi default` re-tests nothing about the seed.
+                                                Cycle 32 printed three windows for the one probe in
+                                                one section (587-609 where it hands the runbook
+                                                forward, 603-621 where it corrects itself, 603-622 in
+                                                the block it hands over), so the case takes the
+                                                extent from the script's probe block, not from any
+                                                cycle's memory of it.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
@@ -914,14 +924,20 @@ def check_docstring_matches_the_live_cases() -> None:
     """The header says how many claims this guard checks; it has to agree with the code, or the
     next agent adds a case that exists or skips one that does not."""
     docstring = __doc__ or ""
-    stated = re.findall(r"\b(one|two|three|four|five|six|seven|eight)\b(?=\s+(?:claims|cases))", docstring)
+    stated = re.findall(
+        r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?=\s+(?:claims|cases))",
+        docstring,
+    )
     digits = re.findall(r"(\d+)\s+(?:claims|cases)", docstring)
     if not stated and not digits:
         raise AssertionError(
             "this file's docstring no longer states how many claims it guards, so nothing keeps "
             "that number in step with LIVE_CASES"
         )
-    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+    words = {
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+        "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    }
     numbers = [words[w] for w in stated] + [int(d) for d in digits]
     if any(n != len(LIVE_CASES) for n in numbers):
         raise AssertionError(
@@ -1205,6 +1221,111 @@ def check_handover_block_counts_name_their_rule(text: str) -> None:
             )
 
 
+# --- Claim 9: the seed-probe cite the handover paragraph prints -----------------------------
+
+# The handed-over block pins the sha256 seed-honour probe at a line range (step 4a, "it executes at
+# :603-622"), and the newest record's handover paragraph repeats that cite when it explains why
+# `--multi default` re-tests nothing about the seed. Cycle 32 printed three different windows for the
+# one probe in one section: 587-609 in the paragraph that hands the runbook forward, 603-621 in the
+# paragraph that says 587-609 was copied from a delegated pass, and neither matches the block the
+# code actually runs. This case reads the extent off the script, so neither prose version wins.
+PROBE_SCRIPT = REPO_ROOT / "scripts" / "qa" / "voice_design_ab_test.py"
+SEED_PROBE_MARKER_RE = re.compile(r"^\s*#\s*Seed-honour probe")
+HANDOVER_PARAGRAPH_LABEL = "**State of the GPU half as handed over:**"
+# A backticked code-line range, with or without the file it belongs to: `:587-609` and
+# `scripts/qa/voice_design_ab_test.py:563-564` are one shape to this scan. Anchored on the opening
+# backtick so a bare date ("2026-11-10") cannot be read as a line range.
+DOC_CODE_RANGE_RE = re.compile(r"`([\w./-]*\.py)?:?(\d{1,4})-(\d{1,4})`")
+PY_FILE_TOKEN_RE = re.compile(r"[\w./-]+\.py")
+
+
+def _seed_probe_extent() -> tuple[int, int] | None:
+    """The seed-honour probe's (first, last) live line, or None when the probe is gone from the
+    script. The block opens at its marker comment and runs to the last line still indented under
+    that comment, so the extent follows the code rather than any cycle's memory of it - which is how
+    621 came to be printed as the end when the block's last line is 622."""
+    if not PROBE_SCRIPT.exists():
+        return None
+    lines = PROBE_SCRIPT.read_text(encoding="utf-8").split("\n")
+    for i, line in enumerate(lines):
+        if SEED_PROBE_MARKER_RE.match(line):
+            indent = len(line) - len(line.lstrip())
+            last = i
+            for j in range(i + 1, len(lines)):
+                if not lines[j].strip():
+                    continue
+                if (len(lines[j]) - len(lines[j].lstrip())) < indent:
+                    break
+                last = j
+            return i + 1, last + 1
+    return None
+
+
+def _handover_paragraph(text: str) -> tuple[int, int] | None:
+    """Span of the newest numbered record's handover paragraph - the paragraph a later cycle copies
+    when it re-hands the block over. The newest section is found by its number, not its position,
+    because the records are filed out of numeric order (cycle 16 sits below cycle 32)."""
+    section = _newest_cycle_section(text)
+    if section is None:
+        return None
+    _, start, end = section
+    at = text.find(HANDOVER_PARAGRAPH_LABEL, start, end)
+    if at == -1:
+        return None
+    stop = re.search(r"\n\s*\n|(?=\n#{1,6} )", text[at:end])
+    return at, at + (stop.start() if stop else end - at)
+
+
+def _ranges_attributed_to(paragraph: str, script: str) -> list[tuple[int, int, int, int]]:
+    """(start, end, span_start, span_end) for every backticked line range in the paragraph whose file
+    is `script`: either the range names the file, or the nearest preceding file token in the same
+    paragraph does, which is how the runbook writes a second cite to one file ("... at
+    `scripts/qa/voice_design_ab_test.py:563-564`, upstream of the probe at `:587-609`"). Attribution is
+    what keeps a cite into another file (`generate_audiobook.py:424`, `:751`) from being judged against
+    this script's probe."""
+    out = []
+    for match in DOC_CODE_RANGE_RE.finditer(paragraph):
+        named = match.group(1)
+        if named is None:
+            prior = PY_FILE_TOKEN_RE.findall(paragraph[: match.start()])
+            if not prior or not prior[-1].endswith(script):
+                continue
+        elif not named.endswith(script):
+            continue
+        out.append((int(match.group(2)), int(match.group(3)), match.start(), match.end()))
+    return out
+
+
+def check_handover_seed_probe_cite(text: str) -> str | None:
+    """A cite that reaches into the seed probe has to reach all of it. The paragraph's whole argument
+    for holding `--multi default` is that the multi branch returns upstream of the probe, so a range
+    printed as the probe's location is the next session's only evidence of where the probe is: cut
+    short, it points at the run directory and the sequential render loop and reads as though the
+    probe were not there at all."""
+    extent = _seed_probe_extent()
+    if extent is None:
+        return SKIPPED  # the probe left the script: the cite is stale, this case measured nothing
+    span = _handover_paragraph(text)
+    if span is None:
+        return SKIPPED  # no handover paragraph in the newest record, so nothing cites the probe here
+    first, last = extent
+    straddling = [
+        (a, b)
+        for a, b, _, _ in _ranges_attributed_to(text[span[0] : span[1]], "voice_design_ab_test.py")
+        if not (b < first or a > last) and not (a <= first and b >= last)
+    ]
+    if straddling:
+        printed = ", ".join(f":{a}-{b}" for a, b in straddling)
+        raise AssertionError(
+            f"the newest record's handover paragraph cites the seed probe at {printed}, but the probe "
+            f"runs {first}-{last} in {PROBE_SCRIPT.relative_to(REPO_ROOT)} - the cite stops inside the "
+            "probe it points at. That paragraph is the one a later cycle copies when it re-hands the "
+            "block over, so a range short of the block sends the next session to the run directory and "
+            "the render loop and tells it the seed probe is missing."
+        )
+    return None
+
+
 # The claims the GPU run consumes.
 def live_step0_redaction() -> None:
     grep_pattern, sed_program = step0_filters(_handoff_text())
@@ -1239,6 +1360,10 @@ def live_runbook_tally_shape() -> None:
 
 def live_handover_block_counts() -> None:
     check_handover_block_counts_name_their_rule(_handoff_text())
+
+
+def live_handover_seed_probe_cite() -> str | None:
+    return check_handover_seed_probe_cite(_handoff_text())
 
 
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
@@ -1751,6 +1876,48 @@ def control_a_subheading_inside_the_newest_cycle_section_is_not_read_as_a_missin
         )
 
 
+def control_handover_seed_probe_cite_that_stops_short_is_rejected() -> None:
+    """Cycle 32's handover paragraph carried `:587-609` for the probe while its own errors paragraph
+    named `:603-621` for the same block - one window 16 lines early, one one line short of the last
+    line the probe runs. A cite that overlaps the probe without covering it is the shape both got
+    wrong, so each boundary is cut here by one line and the guard has to refuse each."""
+    text = _handoff_text()
+    extent = _seed_probe_extent()
+    if extent is None:
+        raise AssertionError(
+            f"the seed-honour probe is gone from {PROBE_SCRIPT.relative_to(REPO_ROOT)}, so this control "
+            "has no extent to cut - the live case reports a skip, and this one has to say so too"
+        )
+    span = _handover_paragraph(text)
+    if span is None:
+        raise AssertionError(
+            "the live document's newest record holds no handover paragraph, so this control has nothing "
+            "to mutate: the cite is unmeasured, not passed"
+        )
+    first, last = extent
+    covering = [
+        (a, b, s, e)
+        for a, b, s, e in _ranges_attributed_to(text[span[0] : span[1]], "voice_design_ab_test.py")
+        if a <= first and b >= last
+    ]
+    if not covering:
+        raise AssertionError(
+            f"the newest handover paragraph cites no range covering the probe ({first}-{last}), so no "
+            "shortened cite can be staged against it: fix the paragraph, and this control gets its "
+            "fail-before back"
+        )
+    _, _, span_start, span_end = covering[0]
+    check_handover_seed_probe_cite(text)  # the legal paragraph has to pass, or the case over-fires
+    for bad in ((first, last - 1), (first - 1, last - 1), (first + 1, last)):
+        mutated = f":{bad[0]}-{bad[1]}"
+        patched = text[: span[0] + span_start] + "`" + mutated + "`" + text[span[0] + span_end :]
+        _expect_fail(
+            lambda: check_handover_seed_probe_cite(patched),
+            f"a handover paragraph citing the seed probe at `{mutated}`, which stops inside the probe "
+            f"block at {first}-{last}",
+        )
+
+
 def _expect_fail(fn, description: str) -> None:
     try:
         fn()
@@ -1771,6 +1938,7 @@ LIVE_CASES = [
     ("no record quotes a commit count at an endpoint that cannot be re-measured", live_record_counts_name_their_endpoint),
     ("the runbook states the tally line this file's runner prints, skip clause included", live_runbook_tally_shape),
     ("the handover block's printed line counts match a re-measurement, rule named beside them", live_handover_block_counts),
+    ("the seed-probe cite the newest handover paragraph prints covers the probe the script runs", live_handover_seed_probe_cite),
 ]
 
 CONTROLS = [
@@ -1793,6 +1961,7 @@ CONTROLS = [
     ("control: a claim split by a line wrap is still checked", control_wrapped_claim_is_still_checked),
     ("control: block counts with no counting rule named beside them are rejected", control_handover_block_counts_without_their_rule_is_rejected),
     ("control: fence-line pointers one line off the document's fences are rejected", control_handover_fence_pointers_that_are_off_by_one_are_rejected),
+    ("control: a handover cite that stops inside the seed probe is rejected", control_handover_seed_probe_cite_that_stops_short_is_rejected),
     ("control: a dead truncated sha quoted on its own is rejected", control_dead_truncated_sha_quoted_on_its_own_is_rejected),
     ("control: a reworded record header is rejected, not read as no records", control_reworded_record_header_is_rejected),
     ("control: the newest record reworded out of the key is rejected, not skipped", control_the_newest_record_reworded_out_of_the_key_is_rejected),
