@@ -514,8 +514,21 @@ ANCHOR_WINDOW = 200
 # 2 removed, 1 commit, 1 file)` went unmeasured while the sentence next to it claimed the figures were
 # "the ones claim 4 re-measures" - cycle 25 shipped exactly that, and no scanner read the pair.
 COUNTS_PAREN_RE = re.compile(r"\((\d+) added / (\d+) removed")
-BARE_SHA_TOKEN_RE = re.compile(r"[0-9a-f]{7,40}")
-RANGE_TOKEN_RE = re.compile(r"[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}")
+# A commit pointer, matched as a SELF-DELIMITING token - an opening backtick, hex, an optional range
+# separator or truncation ellipsis, a closing backtick - and classified below. Matching it by pattern
+# rather than by pairing backticks is the whole point: this document is NOT backtick-balanced (each
+# fenced block contributes three, and prose carries strays), so a scan that pairs backticks
+# mis-tokenises every code span downstream of an imbalance and silently loses the owner. Measured
+# 2026-11-10: 4,355 backticks - an odd count - sit between the section's last fence and the
+# "(106 added / 34 removed)" claim at document line 2173, and the paired scan cannot see that claim's
+# owning range at all. The pattern stays anchored on a backtick immediately followed by hex, so prose
+# that merely starts near a sha cannot become an owner.
+OWNER_TOKEN_RE = re.compile(r"`([0-9a-f][0-9a-f.…]*)`")
+OWNER_RANGE_RE = re.compile(r"[0-9a-f]{7,40}(?:\.\.|…)[0-9a-f]{7,40}")
+# A trailing ellipsis is how this document shortens a pointer it has already written in full
+# (`95348d9…`): decoration on the commit, not part of it, and a scanner that refuses to read through
+# it leaves the counts beside it unmeasured.
+OWNER_TRUNCATION_RE = re.compile(r"(?:…|[.][.][.])$")
 # How far back of the parenthesis an owning token may sit and still own it: long enough for the
 # document's wrapped sentences, short enough that a sha from the previous sentence cannot be blamed.
 OWNER_WINDOW = 60
@@ -533,32 +546,60 @@ def _anchor_after(text: str, start: int) -> str | None:
 
 
 def _counts_owner(text: str, paren_at: int) -> str | None:
-    """The backticked sha or range that the counts parenthesis at `paren_at` belongs to: the last such
-    token ENDING within OWNER_WINDOW of it. Read from the counts backwards rather than from the sha
-    forwards because the document already holds the adjacency that would fool a forward scan - one
-    older record writes a bare sha, then a range, then that range's counts, and a forward pairing
-    hands those counts to the bare sha (measured 2026-11-10 at document line 2542).
+    """The sha or range that the counts parenthesis at `paren_at` belongs to: the last commit pointer
+    ENDING within OWNER_WINDOW of it. Read from the counts backwards rather than from the sha forwards
+    because the document already holds the adjacency that would fool a forward scan - one older record
+    writes a bare sha, then a range, then that range's counts, and a forward pairing hands those counts
+    to the bare sha (measured 2026-11-10 at document line 2542).
 
-    Tokens are enumerated over the WHOLE document and filtered on where they END, not searched inside
-    the window: a scan that starts mid-token pairs that token's CLOSING backtick with the next opening
-    one and reads the prose between them as the token, which on this helper's first run turned a real
-    own-work claim into an unowned one (measured 2026-11-10 on `a3097e8…`: the window opened 17
-    characters into the sha, and the token it found was " and "). Filtering on the end position also
-    means a long `sha..sha` owner is still recognised rather than missed, so its counts stay with the
-    range half that measures them."""
+    A pointer naming a range is returned as written, so the caller leaves its counts to the range half.
+    A pointer written with a trailing ellipsis (`95348d9…`) is returned without the ellipsis, so the
+    figures a record prints beside it reach `git show --shortstat` like any other.
+
+    Pointers are enumerated over the WHOLE document and filtered on where they END, never searched
+    inside the window: a full `sha..sha` owner is 84 characters wide (measured 2026-11-10 at document
+    line 2173), wider than OWNER_WINDOW, so a window-sliced scan starts inside it, never finds its
+    opening backtick, and hands a range's counts to the single-sha half."""
+    found = _counts_owner_span(text, paren_at)
+    return found[0] if found else None
+
+
+def _counts_owner_span(text: str, paren_at: int) -> tuple[str, int, int] | None:
+    """`_counts_owner` with the offsets of the backticked pointer it settled on, so a control can mutate
+    the pointer as printed instead of searching for it by hand."""
     owner: str | None = None
     owner_end = -1
-    for token in BACKTICK_TOKEN_RE.finditer(text):
+    owner_span = (0, 0)
+    for token in OWNER_TOKEN_RE.finditer(text):
         if token.start() > paren_at:
             break
         if not (paren_at - OWNER_WINDOW <= token.end() <= paren_at):
             continue
         body = token.group(1)
-        if not (BARE_SHA_TOKEN_RE.fullmatch(body) or RANGE_TOKEN_RE.fullmatch(body)):
-            continue
+        if not OWNER_RANGE_RE.fullmatch(body):
+            bare = OWNER_TRUNCATION_RE.sub("", body)
+            if not HEX_RUN_RE.fullmatch(bare):
+                continue
+            body = bare
         if token.end() > owner_end:
-            owner, owner_end = body, token.end()
-    return owner
+            owner, owner_end, owner_span = body, token.end(), (token.start(), token.end())
+    return None if owner is None else (owner, owner_span[0], owner_span[1])
+
+
+def _owner_is_range(owner: str) -> bool:
+    """True when an owner names a span of commits, whose counts the range half has already measured."""
+    return bool(OWNER_RANGE_RE.fullmatch(owner))
+
+
+def _first_bare_owned_counts_paren(text: str) -> tuple[int, str, int, int] | None:
+    """The first "(N added / M removed" parenthesis in `text` that belongs to ONE commit named by sha -
+    the own-work shape, found where the document actually prints it rather than in a fixture. Returns
+    the parenthesis offset, the owning sha, and the span of the backticked pointer that owns it."""
+    for hit in COUNTS_PAREN_RE.finditer(text):
+        found = _counts_owner_span(text, hit.start())
+        if found and not _owner_is_range(found[0]):
+            return hit.start(), found[0], found[1], found[2]
+    return None
 
 
 def _commit_own_counts(sha: str) -> tuple[str, tuple[int, int] | None]:
@@ -797,7 +838,7 @@ def check_reviewed_range_claims(text: str) -> None:
     dead_owned: list[str] = []
     for hit in COUNTS_PAREN_RE.finditer(text):
         owner = _counts_owner(text, hit.start())
-        if owner is None or ".." in owner:
+        if owner is None or _owner_is_range(owner):
             continue  # a range owns these counts, and the loop above has already measured it
         stated = (int(hit.group(1)), int(hit.group(2)))
         kind, measured = _commit_own_counts(owner)
@@ -1333,13 +1374,8 @@ def control_record_with_wrong_single_sha_counts_is_rejected() -> None:
     `_expect_fail` accepts any AssertionError and a red from another half of this case would hide an
     unmeasured pair."""
     text = _handoff_text()
-    at: int | None = None
-    sha = ""
-    for hit in COUNTS_PAREN_RE.finditer(text):
-        owner = _counts_owner(text, hit.start())
-        if owner and ".." not in owner:
-            at, sha = hit.start(), owner
-            break
+    first = _first_bare_owned_counts_paren(text)
+    at, sha = (first[0], first[1]) if first else (None, "")
     if at is None:
         raise AssertionError(
             "the runbook nowhere states counts beside a single sha, so this control cannot mutate one: "
@@ -1366,6 +1402,92 @@ def control_record_with_wrong_single_sha_counts_is_rejected() -> None:
     raise AssertionError(
         f"the guard reported ok with `{sha}`'s own-work counts moved from {stated} added to "
         f"{int(stated) + 1} added - the figures a record prints beside its own sha are unmeasured again"
+    )
+
+
+def control_own_work_counts_behind_a_stray_backtick_are_rejected() -> None:
+    """A stray backtick upstream of an own-work figure must not blind the scanner to it. The owner scan
+    first found pointers by PAIRING backticks, and this document is not backtick-balanced - every fenced
+    block contributes three and prose carries strays - so every code span downstream of an imbalance was
+    mis-tokenised and its counts silently lost their owner (measured 2026-11-10 on the live document:
+    the "(106 added / 34 removed)" claim at document line 2173 sits behind 4,355 backticks, an odd count,
+    and the paired scan cannot see its owning range there). Stages the same imbalance by hand beside the
+    live document's own own-work figure - the figure under test stays one the runbook prints - and
+    requires the refusal by sha, because `_expect_fail` accepts any AssertionError."""
+    text = _handoff_text()
+    first = _first_bare_owned_counts_paren(text)
+    if first is None:
+        raise AssertionError(
+            "the runbook nowhere states counts beside a single sha, so this control cannot stage an "
+            "imbalance beside one: the own-work shape has been reworded out of every record"
+        )
+    at, sha, tok_start, _ = first
+    stated = text[at + 1 : text.index(" added", at)]
+    moved = text[:at] + text[at:].replace(f"({stated} added", f"({int(stated) + 1} added", 1)
+    if moved == text:
+        raise AssertionError(
+            f"the counts beside `{sha}` no longer open with \"({stated} added\", so the substitution "
+            "found nothing to change and this control measured nothing"
+        )
+    # The stray backtick goes UPSTREAM of the pointer: pairing from there swallows the pointer's own
+    # opening backtick, which is exactly how an imbalance in one paragraph de-owns a claim in the next.
+    mutated = moved[:tok_start] + "`" + moved[tok_start:]
+    try:
+        check_reviewed_range_claims(mutated)
+    except AssertionError as exc:
+        if sha not in str(exc):
+            raise AssertionError(
+                f"an own-work claim behind a stray backtick was refused, but not for `{sha}`: {exc}. "
+                "A refusal raised by the fence walk or another half of this case would hide an "
+                "unmeasured pair behind a red tally"
+            )
+        return
+    raise AssertionError(
+        f"the guard reported ok with one stray backtick inserted before `{sha}`'s own-work counts and "
+        f"those counts moved from {stated} added to {int(stated) + 1} added - pointer ownership is "
+        "being derived from paired backticks again, which this document breaks"
+    )
+
+
+def control_own_work_counts_beside_an_ellipsis_truncated_sha_are_rejected() -> None:
+    """`95348d9…` is how this document writes a pointer it has already given in full, and a scanner that
+    reads the ellipsis as part of the sha cannot resolve it, so the figures printed beside it go
+    unmeasured (measured 2026-11-10 at document line 2281: a "(1 added / 1 removed" parenthesis owned by
+    "`a3097e8…`" read as unowned). Truncates the live document's own own-work pointer, moves its figure
+    by one, and requires the refusal by sha."""
+    text = _handoff_text()
+    first = _first_bare_owned_counts_paren(text)
+    if first is None:
+        raise AssertionError(
+            "the runbook nowhere states counts beside a single sha, so this control cannot truncate one: "
+            "the own-work shape has been reworded out of every record"
+        )
+    at, sha, _, tok_end = first
+    stated = text[at + 1 : text.index(" added", at)]
+    truncated = text[: tok_end - 1] + "…" + text[tok_end - 1 :]
+    shifted = at + 1  # the inserted ellipsis sits before the parenthesis, so the claim has moved by one
+    mutated = truncated[:shifted] + truncated[shifted:].replace(
+        f"({stated} added", f"({int(stated) + 1} added", 1
+    )
+    if mutated == truncated:
+        raise AssertionError(
+            f"the counts beside `{sha}` no longer open with \"({stated} added\", so the substitution "
+            "found nothing to change and this control measured nothing"
+        )
+    try:
+        check_reviewed_range_claims(mutated)
+    except AssertionError as exc:
+        if sha not in str(exc):
+            raise AssertionError(
+                f"an own-work claim beside an ellipsis-truncated sha was refused, but not for `{sha}`: "
+                f"{exc}. A refusal from another half of this case would let the pair go unmeasured while "
+                "the tally still prints red"
+            )
+        return
+    raise AssertionError(
+        f"the guard reported ok with `{sha}` written as `{sha}…` and its own-work counts moved from "
+        f"{stated} added to {int(stated) + 1} added - a pointer is being matched only in the one form "
+        "this cycle happened to print it in"
     )
 
 
@@ -1663,6 +1785,8 @@ CONTROLS = [
     ("control: unmeasurable record counts are rejected", control_record_with_unmeasurable_counts),
     ("control: record counts disagreeing with git are rejected", control_record_with_wrong_counts),
     ("control: a record's own-work counts beside one sha, moved by one, are rejected by name", control_record_with_wrong_single_sha_counts_is_rejected),
+    ("control: an own-work count behind a stray backtick is still rejected by name", control_own_work_counts_behind_a_stray_backtick_are_rejected),
+    ("control: an own-work count beside an ellipsis-truncated sha is still rejected by name", control_own_work_counts_beside_an_ellipsis_truncated_sha_are_rejected),
     ("control: a HEAD endpoint quoted with counts is rejected", control_record_with_moving_endpoint),
     ("control: an unanchored HEAD commit count is rejected", control_moving_commit_count_without_an_anchor_is_rejected),
     ("control: spelled counts stop at fifteen, digit counts do not", control_count_scope_spelled_stops_at_fifteen_digits_do_not),
