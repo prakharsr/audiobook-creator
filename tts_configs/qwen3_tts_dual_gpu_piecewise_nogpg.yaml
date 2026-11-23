@@ -18,9 +18,13 @@
 #     ./scripts/serve_qwen3_tts.sh voicedesign
 # Expected cost: slower stage-0 decode (no prefix-graph replay).
 
-# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
-# on CUDA; this probe's leak readout is only valid on the V1 runner it was designed against.
-model_runner: v1
+# Pinned explicitly: vllm-omni 0.34 removed Model Runner V1 outright, so v2 is the only
+# runner this probe can boot. CAVEAT for anyone running it at 0.34: the probe was designed
+# against V1 and its leak readout does not transfer - the V2 path changed which CUDA graphs
+# the talker's MTP step replays (upstream #10503, in 0.34), so the single-variable comparison
+# this file was written for is no longer single-variable. Re-derive the experiment before
+# trusting a readout here (plan §2g).
+model_runner: v2
 async_chunk: true
 
 connectors:

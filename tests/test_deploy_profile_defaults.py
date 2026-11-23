@@ -10,21 +10,29 @@ would notice a load-bearing line going with them.
 Run from the repo root:  .venv/bin/python tests/test_deploy_profile_defaults.py
 
 Cases:
-  1. Runner pin survives   - every profile parses and still pins model_runner: v1,
+  1. Runner pin survives   - every profile parses and still pins model_runner: v2,
                               which is the line that keeps an upstream default flip
-                              from silently moving us to Model Runner V2 (plan 6.6).
+                              from silently moving us to some other runner. v2, not
+                              v1, because vllm-omni 0.34 removed Model Runner V1: the
+                              deploy loader raises on any value that is not v2. Before
+                              2026-11-24 this guard pinned v1 (plan 6.6); plan 6.10
+                              decided to ship the 0.34 pair with V2 instead of holding
+                              the 0.32 pair for V1 semantics.
   2. Documented default is  - the default profile .env_sample advertises equals the
      the effective default   DEFAULT_PROFILE scripts/serve_qwen3_tts.py actually uses.
   3. no-stream profile is   - qwen3_tts_dual_gpu_nostream.yaml differs from
      still a real variant     qwen3_tts_dual_gpu.yaml ONLY by codec_streaming. Under
-                              the 0.32.0 stack nothing reads that key from deploy
-                              config, so deleting it leaves two byte-equivalent
-                              profiles and the nostream variant retires.
+                              both the 0.32.0 and the 0.34 stack nothing reads that key
+                              from deploy config, so deleting it leaves two byte-
+                              equivalent profiles and the nostream variant retires.
 
 Case 3 is a deliberate tripwire, not a preference: if it starts failing because
 codec_streaming was deleted, decide on purpose whether to retire the nostream
-profile or to move the no-stream switch to the per-request non_streaming_mode
-field - do not just widen the assertion.
+profile or to move the no-stream switch to a lever that is actually read - the
+emit-side full_utterance_decode (carried in additional information, no declared
+API field) or async_chunk: false on both stages. The per-request non_streaming_mode
+field is NOT that lever: 0.34's own stage-input processor warns it is Qwen3-TTS
+prompt-construction mode only. Do not just widen the assertion.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ ENV_SAMPLE = REPO_ROOT / ".env_sample"
 DUAL_GPU = TTS_CONFIGS / "qwen3_tts_dual_gpu.yaml"
 DUAL_GPU_NOSTREAM = TTS_CONFIGS / "qwen3_tts_dual_gpu_nostream.yaml"
 
-EXPECTED_PIN = "v1"
+EXPECTED_PIN = "v2"
 
 
 def _leaf_paths(node, prefix=""):
@@ -80,8 +88,9 @@ def case_runner_pin_survives() -> None:
         if doc.get("model_runner") != EXPECTED_PIN and EXPECTED_PIN not in pinned:
             raise AssertionError(
                 f"{path.name}: no model_runner: {EXPECTED_PIN!r} at document level or on any "
-                f"stage; an upstream default flip could move this deploy to Model Runner V2 "
-                f"without anyone deciding to (plan 6.6)"
+                f"stage; the runner must stay pinned by hand - vllm-omni 0.34 rejects any "
+                f"value other than v2, and a future release could change the runner again "
+                f"(plan 6.6 as pinned, plan 6.10 as decided)"
             )
 
 
@@ -133,14 +142,16 @@ def case_nostream_profile_still_isolates_something() -> None:
     if not differing:
         raise AssertionError(
             f"{DUAL_GPU_NOSTREAM.name} is now identical to {DUAL_GPU.name}: the "
-            f"codec_streaming deploy key is gone, and nothing in vllm-omni 0.32.0 reads it "
-            f"from deploy config anyway. Decide on purpose whether to retire this profile "
-            f"or to drive no-stream from the per-request non_streaming_mode field."
+            f"codec_streaming deploy key is gone, and no vllm-omni reads it from deploy "
+            f"config anyway (checked at 0.32.0 and 0.34.0). Decide on purpose whether to "
+            f"retire this profile or to drive no-stream from a lever that is read - "
+            f"full_utterance_decode on the emit side, or async_chunk: false on both stages. "
+            f"Do not reach for non_streaming_mode: it is prompt-construction mode only."
         )
 
 
 CASES = [
-    ("all six profiles still pin model_runner: v1", case_runner_pin_survives),
+    ("all six profiles still pin model_runner: v2", case_runner_pin_survives),
     (".env_sample default == wrapper DEFAULT_PROFILE", case_documented_default_matches_effective),
     ("dual_gpu_nostream isolates codec_streaming only", case_nostream_profile_still_isolates_something),
 ]

@@ -9,9 +9,12 @@
 # Profile validated for the c64 / PROMPTS=512 performance experiments:
 # Stage 0 talker on GPU 0 with S0=64, Stage 1 Code2Wav on GPU 1 with S1=10.
 #
-# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
-# on CUDA; every measured audio baseline here is V1, so V2 goes in only as its own gated change.
-model_runner: v1
+# Pinned explicitly: vllm-omni 0.34 removed Model Runner V1 outright - the deploy loader
+# raises on any other value, as does OmniEngineArgs if use_v2_model_runner is false - so v2
+# is the only runner this stack can boot. Written 2026-11-24, when plan §6 decision 10 chose
+# to ship the 0.34 pair with V2 rather than hold 0.32 for V1 semantics. Every audio baseline
+# in this repo predates that switch, so the whole-book listen and the F0 sweep re-run on V2.
+model_runner: v2
 async_chunk: true
 
 connectors:

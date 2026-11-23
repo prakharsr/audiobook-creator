@@ -11,9 +11,12 @@
 #   * Stage 0 does not set enforce_eager — talker runs cudagraph by default.
 #     Stage 1 defaults to false so Code2Wav can use its inner cudagraph;
 #     set true to disable that path in eager mode.
-# Pinned explicitly: upstream's stock profile for this model now defaults to Model Runner V2
-# on CUDA; this file keeps the V1 semantics its values were tuned on.
-model_runner: v1
+# Pinned explicitly: vllm-omni 0.34 removed Model Runner V1 outright - the deploy loader
+# raises on any other value, as does OmniEngineArgs if use_v2_model_runner is false - so v2
+# is the only runner this stack can boot. Written 2026-11-24, when plan §6 decision 10 chose
+# to ship the 0.34 pair with V2 rather than hold 0.32 for V1 semantics. The values in this
+# file were tuned on V1, so the listen + F0 gates re-run on V2 after the bump.
+model_runner: v2
 async_chunk: true
 
 connectors:
