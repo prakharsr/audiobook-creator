@@ -1,0 +1,226 @@
+[project]
+# Direct dependency declaration for the SHIPPED app environment - the environment the
+# Dockerfile builds and the app runs in. It deliberately does not carry the TTS serving
+# stack (vllm / vllm-omni / torch): that pair is installed on the serving box by the
+# README install block, and keeping it out of this project is what makes uv.lock
+# portable across GPUs. Plan §6 decision 2 chose this shape; plan §4 WP-C implements it.
+#
+# Every pin below is an exact == pin, copied verbatim from the pre-lock requirements.txt
+# (2026-11-24). That file was a hand-maintained closure installed with --no-deps, so this
+# list is the whole environment as it ships today, not only the 18 distributions the
+# first-party code imports. Narrowing it to the import closure is a separate change with
+# its own risk list (pydantic-ai loads provider SDKs dynamically, logfire configures its
+# OTel exporters at runtime); WP-C's job was reproducibility, not a trim.
+# The three dev/type-tool pins moved to [project.optional-dependencies].dev below.
+name = "audiobook-creator"
+version = "2.0.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ag-ui-protocol==0.1.19",
+    "aiofiles==24.1.0",
+    "annotated-doc==0.0.4",
+    "annotated-types==0.7.0",
+    "anthropic==0.109.2",
+    "anyio==4.13.0",
+    "argcomplete==3.6.3",
+    "attrs==26.1.0",
+    "authlib==1.7.2",
+    "beartype==0.22.9",
+    "beautifulsoup4==4.8.2",
+    "boto3==1.43.29",
+    "botocore==1.43.29",
+    "brotli==1.2.0",
+    "cachetools==7.1.4",
+    "certifi==2026.5.20",
+    "cffi==2.0.0",
+    "chardet==3.0.4",
+    "charset-normalizer==3.4.7",
+    "click==8.4.1",
+    "cohere==7.0.4",
+    "colorama==0.4.6",
+    "compressed-rtf==1.0.7",
+    "cryptography==49.0.0",
+    "cyclopts==4.18.0",
+    "diskcache==5.6.3",
+    "distro==1.9.0",
+    "dnspython==2.8.0",
+    "docstring-parser==0.18.0",
+    "docutils==0.22.3",
+    "docx2txt==0.9",
+    "ebcdic==1.1.1",
+    "email-validator==2.3.0",
+    "eval-type-backport==0.4.0",
+    "exceptiongroup==1.3.1",
+    "executing==2.2.1",
+    "extract-msg==0.29.0",
+    "fastapi==0.137.1",
+    "fastavro==1.12.2",
+    "fastmcp==3.4.2",
+    "ffmpy==1.0.0",
+    "filelock==3.29.4",
+    "fsspec==2026.4.0",
+    "genai-prices==0.0.66",
+    "google-auth==2.54.0",
+    "google-genai==2.8.0",
+    "googleapis-common-protos==1.75.0",
+    "gradio==6.18.0",
+    "gradio-client==2.5.0",
+    "griffe==1.15.0",
+    "groovy==0.1.2",
+    "groq==1.4.0",
+    "h11==0.16.0",
+    "hf-gradio==0.4.1",
+    "hf-xet==1.4.3",
+    "httpcore==1.0.9",
+    "httpcore2==2.4.0",
+    "httpx==0.28.1",
+    "httpx-sse==0.4.3",
+    "httpx2==2.4.0",
+    "huggingface-hub==1.18.0",
+    "idna==3.18",
+    "imapclient==2.1.0",
+    "importlib-metadata==8.7.1",
+    "invoke==2.2.1",
+    "jaraco-classes==3.4.0",
+    "jaraco-context==6.1.2",
+    "jaraco-functools==4.5.0",
+    "jeepney==0.9.0",
+    "jinja2==3.1.6",
+    "jiter==0.15.0",
+    "jmespath==1.1.0",
+    "jsonschema==4.26.0",
+    "jsonschema-path==0.5.0",
+    "jsonschema-specifications==2025.9.1",
+    "keyring==25.7.0",
+    "logfire==4.37.0",
+    "logfire-api==4.37.0",
+    "lxml==6.0.2",
+    "markdown-it-py==4.2.0",
+    "markupsafe==3.0.3",
+    "mcp==1.27.2",
+    "mdurl==0.1.2",
+    "mistralai==2.4.9",
+    "more-itertools==11.1.0",
+    "nexus-rpc==1.4.0",
+    "numpy==2.4.6",
+    "olefile==0.47",
+    "openai==2.41.1",
+    "openapi-pydantic==0.5.1",
+    "opentelemetry-api==1.39.1",
+    "opentelemetry-exporter-otlp-proto-common==1.39.1",
+    "opentelemetry-exporter-otlp-proto-http==1.39.1",
+    "opentelemetry-instrumentation==0.60b1",
+    "opentelemetry-instrumentation-httpx==0.60b1",
+    "opentelemetry-proto==1.39.1",
+    "opentelemetry-sdk==1.39.1",
+    "opentelemetry-semantic-conventions==0.60b1",
+    "opentelemetry-util-http==0.60b1",
+    "orjson==3.11.9",
+    "packaging==25.0",
+    "pandas==3.0.3",
+    "pathable==0.6.0",
+    "pathvalidate==3.3.1",
+    "pdfminer-six==20191110",
+    "pillow==12.2.0",
+    "pip==24.0",
+    "platformdirs==4.10.0",
+    "prompt-toolkit==3.0.52",
+    "protobuf==6.33.6",
+    "py-key-value-aio==0.4.5",
+    "py-key-value-shared==0.2.8",
+    "pyasn1==0.6.3",
+    "pyasn1-modules==0.4.2",
+    "pycparser==3.0",
+    "pycryptodome==3.23.0",
+    "pydantic==2.13.4",
+    "pydantic-ai==1.107.0",
+    "pydantic-ai-slim==1.107.0",
+    "pydantic-core==2.46.4",
+    "pydantic-evals==1.107.0",
+    "pydantic-graph==1.107.0",
+    "pydantic-settings==2.14.1",
+    "pydub==0.25.1",
+    "pygments==2.20.0",
+    "pyjwt==2.13.0",
+    "pyperclip==1.11.0",
+    "python-dateutil==2.9.0.post0",
+    "python-dotenv==1.2.2",
+    "python-multipart==0.0.32",
+    "python-pptx==0.6.23",
+    "pytz==2026.2",
+    "pyyaml==6.0.3",
+    "referencing==0.37.0",
+    "regex==2026.5.9",
+    "requests==2.34.2",
+    "rich==15.0.0",
+    "rich-rst==2.0.1",
+    "rpds-py==2026.5.1",
+    "rsa==4.9.1",
+    "s3transfer==0.18.0",
+    "safehttpx==0.1.7",
+    "scipy==1.17.1",
+    "secretstorage==3.5.0",
+    "semantic-version==2.10.0",
+    "shellingham==1.5.4",
+    "six==1.17.0",
+    "sniffio==1.3.1",
+    "sortedcontainers==2.4.0",
+    "soupsieve==2.8",
+    "speechrecognition==3.8.1",
+    "sse-starlette==3.4.4",
+    "starlette==1.3.1",
+    "temporalio==1.28.0",
+    "tenacity==9.1.4",
+    "textract==1.6.5",
+    "tiktoken==0.13.0",
+    "tokenizers==0.23.1",
+    "tomlkit==0.14.0",
+    "tqdm==4.68.2",
+    "truststore==0.10.4",
+    "typer==0.25.1",
+    "typer-slim==0.20.0",
+    "typing-extensions==4.15.0",
+    "typing-inspection==0.4.2",
+    "tzdata==2025.2",
+    "tzlocal==5.3.1",
+    "urllib3==2.7.0",
+    "uvicorn==0.49.0",
+    "wcwidth==0.8.1",
+    "websockets==16.0",
+    "word2number==1.1",
+    "wrapt==1.17.3",
+    "xlrd==1.2.0",
+    "xlsxwriter==3.2.9",
+    "zipp==4.1.0",
+]
+
+[project.optional-dependencies]
+# Not in the runtime image: ruff is a linter nothing in this repo invokes, and types-*
+# are stub packages read only by a type checker, never imported at runtime.
+dev = [
+    "ruff==0.14.5",
+    "types-protobuf==6.32.1.20260221",
+    "types-requests==2.33.0.20260518",
+]
+
+[tool.uv]
+# The repo is an application, not a distribution: uv must not try to build it.
+package = false
+# The shipped environment is the Docker image's linux env and nothing else, so the lock
+# resolves for linux only. Not a convenience: the image is python:3.12-slim and the app is
+# never installed on win32 or macos, and every extra split costs lock maintenance.
+environments = ["sys_platform == 'linux'"]
+# textract==1.6.5 pins its own dependencies with `~=`, and this environment has installed
+# newer ones next to it since both pins landed in 0b0b558 (2025-11-15): the image runs
+# six 1.17.0 against textract's `~=1.12.0`, argcomplete 3.6.3 against `~=1.10.0`, and
+# docx2txt 0.9 against `~=0.8`. A resolver refuses that set; `uv pip install --no-deps`
+# never checked it, so the image has shipped it for a year. The overrides record the
+# environment as it actually ships, and for six there is no other choice: imapclient 2.1.0
+# (pulled by extract-msg, on textract's own path) requires six>=1.16.0 on python>3.11, so
+# textract's ceiling and the rest of the image cannot both be satisfied - and argcomplete
+# 1.10 would break pydantic-ai-slim, whose cli extra requires argcomplete>=3.5.0.
+override-dependencies = [
+    "six==1.17.0",
+    "argcomplete==3.6.3",
+    "docx2txt==0.9",
+]
