@@ -1,7 +1,8 @@
 """
 Offline guard for the shipped app environment: the lock, its export, and the image that
-installs them. No GPU, no LLM call, no network, no installer - it reads three tracked
-files and asserts they still describe the same environment.
+installs them. No GPU, no LLM call, no network, no installer - it reads the four tracked
+files the build is made of (pyproject.toml, uv.lock, requirements.txt, Dockerfile) and
+asserts they still describe the same environment.
 
 Run from the repo root:  .venv/bin/python tests/test_app_dependency_lock.py
 
@@ -25,13 +26,19 @@ Cases:
      runtime export instead of trusting the manifest's dev section. This is the
      closure check `--no-deps` skipped.
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
-     environment, which is what keeps the lock portable across GPUs (decision 2).
+     environment, named either in the manifest or in the install file, which is what
+     keeps the lock portable across GPUs (decision 2).
   3. The image pins its Python patch       - FROM carries a full X.Y.Z, so the base
      interpreter is reproducible and auditable against CPython security releases,
      and it still installs the exported file.
   4. The unsatisfiable pair stays declared - the three overrides that let the image
      install newer libraries than textract allows are still in the manifest, so a
      future resolver run cannot quietly move six, argcomplete or docx2txt under it.
+  5. The manifest still describes the lock - every pin the manifest declares is the
+     version the lock holds, because `uv export --frozen` reads the lock as it is and
+     never notices a manifest that drifted from it (measured: declaring click==99.0.0
+     over a lock holding 8.4.1 exports 8.4.1 and exits 0). Cases 1-4 check the lock
+     against the file built from it; this is the only one that reads the manifest.
 """
 
 from __future__ import annotations
@@ -170,14 +177,49 @@ def case_lock_and_install_file_agree() -> None:
         )
 
 
+def _bare_name(requirement: str) -> str:
+    """Project name of a PEP 508 requirement string, as the manifest declares them:
+    `torch==2.9.0`, `uvicorn[standard]>=0.30; sys_platform == "linux"` -> `torch`,
+    `uvicorn-standard`-free `uvicorn`. Matching a whole requirement string against a
+    bare package name never matches, which is what made the manifest half of the
+    serving-stack check pass while the manifest named the GPU stack."""
+    head = re.split(r"[<>=!~;\[\s]", requirement.strip(), 1)[0]
+    return _normalized(head)
+
+
+def _declared_requirements(manifest: dict) -> dict[str, str]:
+    """Every requirement the manifest declares, in every section that ships or gets
+    installed - the runtime dependencies and every extra - keyed by bare name."""
+    project = manifest.get("project", {})
+    rows: list[str] = list(project.get("dependencies", []))
+    for group in project.get("optional-dependencies", {}).values():
+        rows.extend(group)
+    out: dict[str, str] = {}
+    for row in rows:
+        text = str(row)
+        out[_bare_name(text)] = text.partition("==")[2].split(";", 1)[0].strip()
+    return out
+
+
+def _serving_stack_problems(entries: dict[str, str], declared: dict[str, str]) -> list[str]:
+    """Serving-stack names present in the install file or in the manifest. Both sides are
+    compared as bare names so a pinned declaration cannot hide behind its specifier."""
+    return [name for name in SERVING_STACK if name in entries or name in declared]
+
+
 def case_serving_stack_stays_out_of_the_app_env() -> None:
     entries = _requirements_entries()
-    manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    declared = {_normalized(str(r)) for r in manifest["project"].get("dependencies", [])}
-    for group in manifest.get("project", {}).get("optional-dependencies", {}).values():
-        declared |= {_normalized(str(r)) for r in group}
+    declared = _declared_requirements(tomllib.loads(PYPROJECT.read_text(encoding="utf-8")))
 
-    present = [name for name in SERVING_STACK if name in entries or name in declared]
+    present = _serving_stack_problems(entries, declared)
+    # The check is only worth having if a pinned declaration trips it: the manifest
+    # declares nothing from the serving stack today, so the real tree cannot show it.
+    synthetic = _serving_stack_problems({}, {"torch": "2.9.0", "vllm-omni": "0.34.0"})
+    if sorted(synthetic) != ["torch", "vllm-omni"]:
+        raise AssertionError(
+            f"a pinned serving-stack declaration is not detected: a manifest naming "
+            f"torch==2.9.0 and vllm-omni==0.34.0 reported {synthetic}"
+        )
     if present:
         raise AssertionError(
             f"the app environment carries serving-stack packages {present}: that is what "
@@ -200,6 +242,50 @@ def case_image_pins_its_python_patch() -> None:
         )
 
 
+def _lock_versions() -> dict[str, str]:
+    """Locked name -> version for every distribution uv.lock resolved. The lock resolves
+    linux only (`environments` in pyproject.toml), which is the platform the image runs."""
+    data = tomllib.loads(LOCK.read_text(encoding="utf-8"))
+    return {_normalized(str(p["name"])): str(p["version"]) for p in data.get("package", [])}
+
+
+def _manifest_lock_mismatches(declared: dict[str, str], lock: dict[str, str]) -> list[str]:
+    """Manifest pins the lock does not hold. Without this, the manifest is unread by any
+    check here: `uv export --frozen` reports the lock as it stands and exits 0 even when
+    the manifest asks for a version the lock does not contain, so a dependency edit that
+    skips `uv lock` ships the lock's choice silently."""
+    problems: list[str] = []
+    for name, pin in sorted(declared.items()):
+        if not pin:
+            problems.append(f"{name}: declared without ==, so the resolver picks the version")
+        elif name not in lock:
+            problems.append(f"{name}=={pin}: declared, but uv.lock holds no such package")
+        elif lock[name] != pin:
+            problems.append(f"{name}: the manifest pins {pin}, uv.lock holds {lock[name]}")
+    return problems
+
+
+def case_manifest_pins_match_the_lock() -> None:
+    declared = _declared_requirements(tomllib.loads(PYPROJECT.read_text(encoding="utf-8")))
+    synthetic = _manifest_lock_mismatches(
+        {"click": "99.0.0", "six": "1.17.0"}, {"click": "8.4.1", "six": "1.17.0"}
+    )
+    if synthetic != ["click: the manifest pins 99.0.0, uv.lock holds 8.4.1"]:
+        raise AssertionError(
+            f"the manifest-versus-lock comparison is not comparing versions: {synthetic}"
+        )
+    lock = _lock_versions()
+    if not lock:
+        raise AssertionError("uv.lock resolved no packages, so the manifest has nothing to be checked against")
+    problems = _manifest_lock_mismatches(declared, lock)
+    if problems:
+        raise AssertionError(
+            f"{len(problems)} manifest pin(s) the committed lock does not implement: {problems}. "
+            f"The image is built from the lock's export, not from the manifest, so these are not "
+            f"what ships - run `uv lock --python 3.12` and regenerate requirements.txt"
+        )
+
+
 def case_textract_overrides_are_still_declared() -> None:
     manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     overrides = {_normalized(str(r).split("[", 1)[0].split(">=", 1)[0].split("==", 1)[0])
@@ -219,6 +305,7 @@ CASES = [
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
     ("Dockerfile pins a full Python patch", case_image_pins_its_python_patch),
     ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
+    ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
 ]
 
 
