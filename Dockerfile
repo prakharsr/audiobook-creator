@@ -1,4 +1,8 @@
-FROM python:3.12-slim
+# Python patch pinned on purpose (plan 6 decision 2): 3.12.16 is the current 3.12 security
+# release as read on 2026-11-24, and the image tag must not move under the lock. Bump it
+# with a fresh read of the 3.12 line, not by letting `3.12-slim` drift; the offline guard
+# tests/test_app_dependency_lock.py reddens if this line loses its patch number.
+FROM python:3.12.16-slim
 
 WORKDIR /app
 
@@ -31,7 +35,14 @@ RUN ln -s /opt/calibre/ebook-convert /usr/local/bin/ebook-convert && \
 # Set PYTHONPATH
 ENV PYTHONPATH=/app
 
-# Install Python dependencies (after upgrading pip)
+# Install Python dependencies from the lock's export (regenerate it, don't hand-edit this
+# file - the command is in the export's own header and in the guard's docstring).
+#
+# --no-deps stays, and not for speed: requirements.txt is now uv.lock's full linux runtime
+# closure, so there is nothing left for a resolver to add - while uv's dependency checker
+# would *reject* this set, because textract 1.6.5 caps six/argcomplete/docx2txt below what
+# the image has installed since 2025-11-15 (pyproject.toml overrides those caps so the lock
+# can describe reality). Dropping --no-deps therefore breaks the build rather than fixing it.
 RUN uv pip install --system --no-cache-dir --no-deps -r requirements.txt
 
 # Copy the rest of the application files
