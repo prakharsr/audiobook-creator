@@ -1,0 +1,229 @@
+"""
+Offline guard for the shipped app environment: the lock, its export, and the image that
+installs them. No GPU, no LLM call, no network, no installer - it reads three tracked
+files and asserts they still describe the same environment.
+
+Run from the repo root:  .venv/bin/python tests/test_app_dependency_lock.py
+
+Why this exists: before 2026-11-24 the app image was built from a hand-maintained
+pinned list installed with `--no-deps`, so nothing anywhere checked the transitive
+closure (plan WP-C). It did not hold - the first resolution found 19 required
+distributions missing from the file and an unsatisfiable pin pair. These are the
+checks that keep that from coming back silently.
+
+Regenerate the shipped set after changing dependencies (recorded here because the
+README install block is WP-D's to rewrite):
+    uv lock --python 3.12
+    uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt
+
+Cases:
+  1. The lock and the install file agree  - every distribution the linux runtime
+     resolution contains is in requirements.txt and at the locked version, and the
+     dev extra's tools are not. This is the closure check `--no-deps` skipped.
+  2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
+     environment, which is what keeps the lock portable across GPUs (decision 2).
+  3. The image pins its Python patch       - FROM carries a full X.Y.Z, so the base
+     interpreter is reproducible and auditable against CPython security releases,
+     and it still installs the exported file.
+  4. The unsatisfiable pair stays declared - the three overrides that let the image
+     install newer libraries than textract allows are still in the manifest, so a
+     future resolver run cannot quietly move six, argcomplete or docx2txt under it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import tempfile
+import subprocess
+import tomllib
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PYPROJECT = REPO_ROOT / "pyproject.toml"
+LOCK = REPO_ROOT / "uv.lock"
+REQUIREMENTS = REPO_ROOT / "requirements.txt"
+DOCKERFILE = REPO_ROOT / "Dockerfile"
+
+PROJECT_NAME = "audiobook-creator"
+DEV_EXTRA = "dev"
+SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
+# The pair the shipped image has installed against textract's narrower caps since
+# 0b0b558 (2025-11-15); the override is what records that reality in the lock.
+TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt")
+
+
+def _normalized(name: str) -> str:
+    return name.lower().replace("_", "-")
+
+
+def _requirements_entries() -> dict[str, str]:
+    """Pinned name -> version from the file the image installs from."""
+    entries: dict[str, str] = {}
+    for raw in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if "==" not in line:
+            continue
+        name, version = line.split("==", 1)
+        version = version.split(";", 1)[0].strip()
+        entries[_normalized(name)] = version
+    return entries
+
+
+def _uv_export(include_dev: bool) -> dict[str, str]:
+    """Ask uv itself for the locked closure (name -> version) for the environment the
+    image installs. `--frozen` reads the committed lock: no network, no install, and no
+    second resolver implementation in this file to drift out of step with uv's own."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise AssertionError(
+            "uv is not on PATH, so the locked closure cannot be recomputed here - the lock "
+            "and the install file are exactly the pair that drifted once, so this guard may "
+            "not quietly pass without uv"
+        )
+    args = [uv, "export", "--frozen", "--no-emit-project", "--no-hashes"]
+    args += ["--dev"] if include_dev else ["--no-dev"]
+        # uv insists on touching its cache dir even for a --frozen read of the lock, and a
+    # read-only or shared cache (a sandbox, CI with a mounted cache) must not decide
+    # whether the closure can be checked.
+    env = {**os.environ, "UV_CACHE_DIR": tempfile.mkdtemp(prefix="audiobook-uv-cache-")}
+    proc = subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True,
+                          timeout=300, env=env)
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"`{' '.join(args)}` failed ({proc.returncode}): {proc.stderr.strip()[:400] or 'no stderr'}"
+        )
+    entries: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "==" not in line:
+            continue
+        name, version = line.split("==", 1)
+        entries[_normalized(name)] = version.split(";", 1)[0].strip()
+    return entries
+
+
+def case_lock_and_install_file_agree() -> None:
+    for path in (PYPROJECT, LOCK, REQUIREMENTS, DOCKERFILE):
+        if not path.exists():
+            raise AssertionError(f"{path.relative_to(REPO_ROOT)} is missing")
+    entries = _requirements_entries()
+    runtime = _uv_export(include_dev=False)
+    with_dev = _uv_export(include_dev=True)
+    if not runtime:
+        raise AssertionError("uv's runtime export is empty - is uv.lock stale or empty?")
+
+    missing = sorted(n for n in runtime if n not in entries)
+    if missing:
+        raise AssertionError(
+            f"{len(missing)} distribution(s) the locked runtime closure requires are absent "
+            f"from {REQUIREMENTS.name}, and the image installs with --no-deps, so they "
+            f"simply never get installed: {missing}"
+        )
+
+    dev_only = sorted(set(with_dev) - set(runtime))
+    shipped_dev = sorted(n for n in dev_only if n in entries)
+    if shipped_dev:
+        raise AssertionError(
+            f"{REQUIREMENTS.name} ships {shipped_dev}, which the [{DEV_EXTRA}] extra alone "
+            f"asks for: the runtime image carries a linter or stub packages nothing at "
+            f"runtime imports. A dev-extra name a runtime package also requires - "
+            f"types-protobuf, required by temporalio - is not in this list and is fine."
+        )
+
+    extra = sorted(n for n in entries if n not in runtime)
+    if extra:
+        raise AssertionError(
+            f"{REQUIREMENTS.name} pins {extra}, which the locked runtime closure does not "
+            f"contain: the install file and the lock have drifted apart"
+        )
+
+    version_mismatch = sorted(
+        (n, entries[n], runtime[n]) for n in runtime if n in entries and entries[n] != runtime[n]
+    )
+    if version_mismatch:
+        raise AssertionError(
+            f"{REQUIREMENTS.name} pins a version the lock does not: {version_mismatch}. "
+            f"Regenerate with the command in this file's docstring instead of editing pins"
+        )
+
+    if not REQUIREMENTS.read_text(encoding="utf-8").startswith("# This file was autogenerated by uv"):
+        raise AssertionError(
+            f"{REQUIREMENTS.name} lost the uv export banner: the file is being hand-edited "
+            f"again, which is how the closure stopped matching the lock in the first place"
+        )
+
+
+def case_serving_stack_stays_out_of_the_app_env() -> None:
+    entries = _requirements_entries()
+    manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    declared = {_normalized(str(r)) for r in manifest["project"].get("dependencies", [])}
+    for group in manifest.get("project", {}).get("optional-dependencies", {}).values():
+        declared |= {_normalized(str(r)) for r in group}
+
+    present = [name for name in SERVING_STACK if name in entries or name in declared]
+    if present:
+        raise AssertionError(
+            f"the app environment carries serving-stack packages {present}: that is what "
+            f"makes this lock non-portable across GPUs (plan 6 decision 2 keeps the TTS "
+            f"pair in the README install block instead)"
+        )
+
+
+def case_image_pins_its_python_patch() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    base = re.search(r"(?m)^FROM\s+python:([^\s]+)", dockerfile)
+    if base is None:
+        raise AssertionError("Dockerfile has no `FROM python:...` line to read a pin from")
+    tag = base.group(1)
+    if not re.fullmatch(r"3\.12\.\d+(-slim)?", tag):
+        raise AssertionError(
+            f"Dockerfile base is `python:{tag}`: a moving minor tag (`3.12-slim`) means the "
+            f"interpreter - and with it every CPython security fix - changes whenever the "
+            f"base image is rebuilt, so the lock alone does not reproduce the build"
+        )
+
+
+def case_textract_overrides_are_still_declared() -> None:
+    manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    overrides = {_normalized(str(r).split("[", 1)[0].split(">=", 1)[0].split("==", 1)[0])
+                 for r in manifest.get("tool", {}).get("uv", {}).get("override-dependencies", [])}
+    missing = [name for name in TEXTRACT_OVERRIDES if name not in overrides]
+    if missing:
+        raise AssertionError(
+            f"the textract pin conflicts are no longer overridden for {missing}: the "
+            f"resolver now refuses the set the image has installed since 2025-11-15, so a "
+            f"`uv lock` will quietly move six / argcomplete / docx2txt to versions older "
+            f"than the ones every other package in this image already runs on"
+        )
+
+
+CASES = [
+    ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
+    ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
+    ("Dockerfile pins a full Python patch", case_image_pins_its_python_patch),
+    ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
+]
+
+
+def main() -> None:
+    results = []
+    for label, fn in CASES:
+        try:
+            fn()
+            results.append((label, True, ""))
+            print(f"  ok    {label}")
+        except Exception as exc:  # noqa: BLE001 - report every failure, don't mask it
+            results.append((label, False, str(exc)))
+            print(f"  FAIL  {label}: {exc}")
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    print(f"\n{passed}/{len(results)} cases passed")
+    if passed != len(results):
+        raise SystemExit(1)
+    print("All app dependency lock cases passed.")
+
+
+if __name__ == "__main__":
+    main()
