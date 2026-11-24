@@ -195,8 +195,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Not in the runtime image: ruff is a linter nothing in this repo invokes, and types-*
-# are stub packages read only by a type checker, never imported at runtime.
+# Only ruff leaves the runtime image - it is a linter nothing in this repo invokes. The
+# types-* stubs are read only by a type checker, but temporalio and cohere declare them, so
+# uv puts them in the locked runtime closure and the image installs them (requirements.txt
+# carries both, "via temporalio" and "via cohere"). This extra asks for them as well; it
+# cannot exclude them from a runtime install.
 dev = [
     "ruff==0.14.5",
     "types-protobuf==6.32.1.20260221",
