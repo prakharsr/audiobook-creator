@@ -19,7 +19,11 @@ README install block is WP-D's to rewrite):
 Cases:
   1. The lock and the install file agree  - every distribution the linux runtime
      resolution contains is in requirements.txt and at the locked version, and the
-     dev extra's tools are not. This is the closure check `--no-deps` skipped.
+     package the dev extra adds on top of that closure (ruff) is not. The types-*
+     stubs are in the runtime closure itself - temporalio and cohere require them -
+     so they ship, which is why the dev check compares the extra's export with the
+     runtime export instead of trusting the manifest's dev section. This is the
+     closure check `--no-deps` skipped.
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, which is what keeps the lock portable across GPUs (decision 2).
   3. The image pins its Python patch       - FROM carries a full X.Y.Z, so the base
@@ -83,8 +87,12 @@ def _uv_export(include_dev: bool) -> dict[str, str]:
             "not quietly pass without uv"
         )
     args = [uv, "export", "--frozen", "--no-emit-project", "--no-hashes"]
-    args += ["--dev"] if include_dev else ["--no-dev"]
-        # uv insists on touching its cache dir even for a --frozen read of the lock, and a
+    # `--extra`, not `--dev`: uv's `--dev` selects a [dependency-groups] group, and this
+    # project declares its dev tools as a [project.optional-dependencies] extra, so
+    # `--dev` exports exactly the runtime set and the dev comparison below compares
+    # nothing. The control in case 1 fails if the flag is ever changed back.
+    args += [f"--extra", DEV_EXTRA] if include_dev else ["--no-dev"]
+    # uv insists on touching its cache dir even for a --frozen read of the lock, and a
     # read-only or shared cache (a sandbox, CI with a mounted cache) must not decide
     # whether the closure can be checked.
     env = {**os.environ, "UV_CACHE_DIR": tempfile.mkdtemp(prefix="audiobook-uv-cache-")}
@@ -123,6 +131,13 @@ def case_lock_and_install_file_agree() -> None:
         )
 
     dev_only = sorted(set(with_dev) - set(runtime))
+    if not dev_only:
+        raise AssertionError(
+            f"the [{DEV_EXTRA}] extra's export is byte-for-byte the runtime set, so this "
+            f"case compared two identical files and could not fail: uv's `--dev` reads a "
+            f"[dependency-groups] group and this manifest declares an optional-dependencies "
+            f"extra, so the extra has to be asked for by name (`--extra {DEV_EXTRA}`)"
+        )
     shipped_dev = sorted(n for n in dev_only if n in entries)
     if shipped_dev:
         raise AssertionError(
