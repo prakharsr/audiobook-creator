@@ -228,6 +228,24 @@ def case_serving_stack_stays_out_of_the_app_env() -> None:
         )
 
 
+def _image_install_problems(dockerfile: str) -> list[str]:
+    """Ways the image can stop installing the locked closure while every lock check stays
+    green. The closure check in case 1 is load-bearing only because the install runs with
+    `--no-deps`: with nothing copying or installing requirements.txt, the lock is
+    decorative and the image installs whatever the base layer happens to hold."""
+    problems: list[str] = []
+    if not re.search(r"(?m)^COPY\s+requirements\.txt(\s|$)", dockerfile):
+        problems.append("no `COPY requirements.txt` line: the exported closure never reaches the image")
+    installs = [line for line in dockerfile.splitlines()
+                if re.match(r"^RUN\b", line) and "requirements.txt" in line]
+    if not installs:
+        problems.append("no RUN line installs from requirements.txt: the lock decides nothing")
+    elif not any("--no-deps" in line for line in installs):
+        problems.append("the install lost --no-deps: uv's checker rejects this set (textract's "
+                        "caps on six/argcomplete/docx2txt), so the build fails rather than fixed itself")
+    return problems
+
+
 def case_image_pins_its_python_patch() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     base = re.search(r"(?m)^FROM\s+python:([^\s]+)", dockerfile)
@@ -239,6 +257,17 @@ def case_image_pins_its_python_patch() -> None:
             f"Dockerfile base is `python:{tag}`: a moving minor tag (`3.12-slim`) means the "
             f"interpreter - and with it every CPython security fix - changes whenever the "
             f"base image is rebuilt, so the lock alone does not reproduce the build"
+        )
+    stripped = _image_install_problems("FROM python:3.12.16-slim\nRUN apt-get update\n")
+    if len(stripped) != 2:
+        raise AssertionError(
+            f"an image that neither copies nor installs the closure must be reported twice, got "
+            f"{stripped}: the install check has stopped looking"
+        )
+    problems = _image_install_problems(dockerfile)
+    if problems:
+        raise AssertionError(
+            f"the image no longer installs the locked closure it is guarded for: {problems}"
         )
 
 
@@ -303,7 +332,7 @@ def case_textract_overrides_are_still_declared() -> None:
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
-    ("Dockerfile pins a full Python patch", case_image_pins_its_python_patch),
+    ("Dockerfile pins a full Python patch and installs the exported file", case_image_pins_its_python_patch),
     ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
     ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
 ]
