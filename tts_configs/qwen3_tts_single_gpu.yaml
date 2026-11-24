@@ -25,11 +25,14 @@
 # knobs to spend it. Stage 1 carries max_model_len=65536 (large per-sequence
 # KV), so its max_num_seqs is kept low on purpose; raise stage-0 concurrency
 # instead.
-# Pinned explicitly: vllm-omni 0.34 removed Model Runner V1 outright - the deploy loader
-# raises on any other value, as does OmniEngineArgs if use_v2_model_runner is false - so v2
-# is the only runner this stack can boot. Written 2026-11-24, when plan §6 decision 10 chose
-# to ship the 0.34 pair with V2 rather than hold 0.32 for V1 semantics. Every audio baseline
-# in this repo predates that switch, so the whole-book listen and the F0 sweep re-run on V2.
+# Pinned explicitly so the runner can never move by itself. Plan §6 decision 10 (2026-11-24)
+# ships the 0.34.0 pair on Model Runner V2, in source plan §2g read as removing V1 outright; no
+# 0.34.0 tree remains on this box, so that half is recorded here rather than re-checkable here.
+# At the 0.32.0 pair actually installed, v1 is still legal and is the deploy default (vllm_omni/
+# config/stage_config.py:1084, field default :829), this pin is honoured as use_v2_model_runner
+# (:1355), and upstream's own profile labels V2 EXPERIMENTAL for this model - so this line moves
+# today's box as well as the target one. Every audio baseline in this repo was recorded on V1, so
+# the whole-book listen and the F0 sweep re-run after the bump.
 model_runner: v2
 async_chunk: true
 

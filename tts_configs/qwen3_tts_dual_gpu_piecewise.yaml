@@ -14,13 +14,15 @@
 #     ./scripts/serve_qwen3_tts.sh voicedesign
 # Do not use for production ref-clip runs (slower stage-0 decode).
 
-# Pinned explicitly: vllm-omni 0.34 removed Model Runner V1 outright, so v2 is the only
-# runner this probe can boot. CAVEAT for anyone running it at 0.34: the probe was designed
-# against V1 and its seed readout does not transfer. On the V2 path the per-row sampling
-# uniforms are drawn outside the CUDA graph, and upstream #10503 (in 0.34) makes the MTP
-# step dispatch FULL graphs whatever this profile's cudagraph_mode says - so PIECEWISE no
-# longer isolates the variable this file was written to test. Re-derive the experiment
-# before trusting a readout here (plan §2g).
+# Pinned explicitly so the runner can never move by itself: plan §6 decision 10 (2026-11-24)
+# ships the 0.34.0 pair on Model Runner V2, and at the 0.32.0 pair installed here v1 is still
+# legal and remains the deploy default (vllm_omni/config/stage_config.py:1084), so the pin is
+# what fixes the runner at either version. CAVEAT - this probe was designed against V1 and its
+# seed readout does not carry to V2: plan §2g reads the 0.34.0 source (attributing it to upstream
+# #10503, a number that resolves in no tree on this box) as making the talker-MTP step choose its
+# own CUDA graph mode, so PIECEWISE no longer isolates the variable this file was written to test.
+# Re-establish that single variable before trusting a readout, and see plan §4 WP-B-6 for the
+# seed re-test redesigned for the V2 runner.
 model_runner: v2
 async_chunk: true
 

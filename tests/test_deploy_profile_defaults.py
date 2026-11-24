@@ -12,12 +12,12 @@ Run from the repo root:  .venv/bin/python tests/test_deploy_profile_defaults.py
 Cases:
   1. Runner pin survives   - every profile parses and still pins model_runner: v2,
                               which is the line that keeps an upstream default flip
-                              from silently moving us to some other runner. v2, not
-                              v1, because vllm-omni 0.34 removed Model Runner V1: the
-                              deploy loader raises on any value that is not v2. Before
-                              2026-11-24 this guard pinned v1 (plan 6.6); plan 6.10
-                              decided to ship the 0.34 pair with V2 instead of holding
-                              the 0.32 pair for V1 semantics.
+                              from silently moving us to some other runner. The pin
+                              guards a decision, not an upstream impossibility: at the
+                              0.32.0 pair installed here the loader takes v1 or v2 and
+                              defaults to v1, and it is only the 0.34.0 pair that plan
+                              6.10 chose to ship which plan 2g records as removing V1.
+                              Before 2026-11-24 this guard pinned v1 (plan 6.6).
   2. Documented default is  - the default profile .env_sample advertises equals the
      the effective default   DEFAULT_PROFILE scripts/serve_qwen3_tts.py actually uses.
   3. no-stream profile is   - qwen3_tts_dual_gpu_nostream.yaml differs from
@@ -36,9 +36,15 @@ Case 3 is a deliberate tripwire, not a preference: if it starts failing because
 codec_streaming was deleted, decide on purpose whether to retire the nostream
 profile or to move the no-stream switch to a lever that is actually read - the
 emit-side full_utterance_decode (carried in additional information, no declared
-API field) or async_chunk: false on both stages. The per-request non_streaming_mode
-field is NOT that lever: 0.34's own stage-input processor warns it is Qwen3-TTS
-prompt-construction mode only. Do not just widen the assertion.
+API field) or async_chunk: false on both stages; both are read at 0.32.0. The
+per-request non_streaming_mode field is NOT that lever: the package's own
+stage-input processor comments that it is Qwen3-TTS prompt-construction mode
+only - a source comment, nothing warns at boot. Do not just widen the assertion.
+
+Case 4 tests the pin rule on synthetic documents, so the rule is covered even
+where the shipped files cannot show it. It does not look at platform-level
+model_runner overrides, whose section key is spelled by the running platform's
+device name rather than by a literal we can read out of the profiles.
 """
 
 from __future__ import annotations
@@ -197,8 +203,8 @@ def case_nostream_profile_still_isolates_something() -> None:
     if not differing:
         raise AssertionError(
             f"{DUAL_GPU_NOSTREAM.name} is now identical to {DUAL_GPU.name}: the "
-            f"codec_streaming deploy key is gone, and no vllm-omni reads it from deploy "
-            f"config anyway (checked at 0.32.0 and 0.34.0). Decide on purpose whether to "
+            f"codec_streaming deploy key is gone, and neither the 0.32.0 pair installed "
+            f"here nor 0.34.0 reads it from deploy config. Decide on purpose whether to "
             f"retire this profile or to drive no-stream from a lever that is read - "
             f"full_utterance_decode on the emit side, or async_chunk: false on both stages. "
             f"Do not reach for non_streaming_mode: it is prompt-construction mode only."
