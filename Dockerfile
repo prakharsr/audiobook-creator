@@ -22,8 +22,13 @@ RUN apt-get update && apt-get install -y \
     libnss3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv package manager
-RUN pip install uv
+# Install uv package manager, pinned on purpose. uv is the tool that reads uv.lock and
+# wrote requirements.txt, so an unpinned `pip install uv` moves the build every time the
+# base layer is rebuilt (it takes 0.13.9 today, while the committed lock and export came
+# from 0.8.11). 0.8.11 is the version verified to regenerate requirements.txt
+# byte-for-byte; the offline guard tests/test_app_dependency_lock.py reddens if this line
+# loses its version.
+RUN pip install uv==0.8.11
 
 # Install Calibre
 RUN curl -sS https://download.calibre-ebook.com/linux-installer.sh | sh /dev/stdin

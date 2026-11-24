@@ -28,9 +28,10 @@ Cases:
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, named either in the manifest or in the install file, which is what
      keeps the lock portable across GPUs (decision 2).
-  3. The image pins its Python patch       - FROM carries a full X.Y.Z, so the base
-     interpreter is reproducible and auditable against CPython security releases,
-     and it still installs the exported file.
+  3. The image pins what it builds with    - FROM carries a full X.Y.Z and the uv layer
+     carries a full version, so neither the interpreter nor the tool that reads the lock
+     moves under the lock, and the image really installs the exported file with
+     `--no-deps`.
   4. The unsatisfiable pair stays declared - the three overrides that let the image
      install newer libraries than textract allows are still in the manifest, so a
      future resolver run cannot quietly move six, argcomplete or docx2txt under it.
@@ -228,6 +229,21 @@ def case_serving_stack_stays_out_of_the_app_env() -> None:
         )
 
 
+def _build_toolchain_problems(dockerfile: str) -> list[str]:
+    """The image is reproducible only if the tools that build it are pinned too: an unpinned
+    `pip install uv` takes whatever is newest the day the image is rebuilt, and uv is the
+    package that reads the lock and wrote the export the image installs."""
+    problems: list[str] = []
+    uv_lines = [line for line in dockerfile.splitlines()
+                if re.match(r"^RUN\b", line) and re.search(r"\bpip install\b[^\n]*\buv\b", line)]
+    if not uv_lines:
+        problems.append("no RUN line installs uv, so the pinned lock is installed by nothing")
+    elif not any(re.search(r"\buv==\d+\.\d+\.\d+\b", line) for line in uv_lines):
+        problems.append("`pip install uv` is unpinned: the image's uv moves whenever the base "
+                        "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt")
+    return problems
+
+
 def _image_install_problems(dockerfile: str) -> list[str]:
     """Ways the image can stop installing the locked closure while every lock check stays
     green. The closure check in case 1 is load-bearing only because the install runs with
@@ -264,7 +280,14 @@ def case_image_pins_its_python_patch() -> None:
             f"an image that neither copies nor installs the closure must be reported twice, got "
             f"{stripped}: the install check has stopped looking"
         )
-    problems = _image_install_problems(dockerfile)
+    unpinned = _build_toolchain_problems("FROM python:3.12.16-slim\nRUN pip install uv\n")
+    if unpinned != ["`pip install uv` is unpinned: the image's uv moves whenever the base "
+                    "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt"]:
+        raise AssertionError(
+            f"`RUN pip install uv` without a version must be reported, got {unpinned}: the "
+            f"toolchain check has stopped looking"
+        )
+    problems = _image_install_problems(dockerfile) + _build_toolchain_problems(dockerfile)
     if problems:
         raise AssertionError(
             f"the image no longer installs the locked closure it is guarded for: {problems}"
@@ -332,7 +355,7 @@ def case_textract_overrides_are_still_declared() -> None:
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
-    ("Dockerfile pins a full Python patch and installs the exported file", case_image_pins_its_python_patch),
+    ("Dockerfile pins its Python patch and its uv, and installs the exported file", case_image_pins_its_python_patch),
     ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
     ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
 ]
