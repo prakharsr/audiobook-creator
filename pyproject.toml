@@ -230,15 +230,21 @@ override-dependencies = [
 ]
 
 # The lint config is this table, because there was none before 2026-11-27: the repo had never been
-# linted repo-wide, and `ruff check .` (0.14.5, from the dev extra - ruff is not in the image, so
-# none of this moves the shipped set) reported 31 E402 findings, "module level import not at top of
-# file". Every one of those 31 is an ordering the code needs, not mess to tidy, so they are exempted
-# here by rule with the reason stated per entry - rather than by moving the import, which would
-# change WHEN the environment is read, and rather than by 31 inline directives, which no one can
-# review as a set. A file not named below is held to the rule, and a new entry point has to add
-# itself with its reason. The one E402 site that was mess rather than ordering - the
-# `utils.llm_settings` import sitting below this module's own logger in
-# `utils/audio_quality_analysis.py` - was moved to the top block instead of being exempted.
+# linted repo-wide. Measured at the tree just before this cycle with `ruff check --isolated` (0.14.5
+# from the dev extra - ruff is not in the image and no CI runs it, so none of this moves the shipped
+# set): 38 findings left over from the pass's mechanical fixes, of which 31 were E402, "module level
+# import not at top of file". 30 of those 31 are an ordering the code needs, not mess to tidy, so
+# they are exempted here by rule with the reason stated per entry - rather than by moving the
+# import, which would change WHEN the environment is read, and rather than by 30 inline directives,
+# which no one can review as a set. A file not named below is held to the rule, and a new entry
+# point has to add itself with its reason; re-measured 2026-11-27 by removing one entry at a time,
+# every entry re-exposes at least one finding and the 15 of them account for exactly the 30 that
+# remain, so none is exempting a file that has nothing to exempt. The 31st site was mess rather than
+# ordering - the `utils.llm_settings` import sitting below this module's own logger in
+# `utils/audio_quality_analysis.py` - and was moved to the top block instead of being exempted.
+# What this file deliberately does NOT record is which rules are enabled: there is no
+# [tool.ruff.lint.select], so selection is ruff's built-in default and "0 findings" means "clean
+# under whatever ruff 0.14.5 enables by default, when someone runs it by hand".
 [tool.ruff.lint.per-file-ignores]
 # Entry points and stage modules that run `load_dotenv()` before importing `utils.llm_settings`,
 # which reads the environment at import time (its settings are module-level `os.environ.get` calls,
