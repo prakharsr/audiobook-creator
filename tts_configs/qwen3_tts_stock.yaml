@@ -105,7 +105,10 @@ stages:
 
   - stage_id: 1
     # Decoder compute dtype on GPU/NPU; 310P requires FP16 and overrides this.
-    # (upstream #6059, re-synced 2026-09-18 — decoder numerics change, listen-gated)
+    # Last re-synced with upstream 2026-09-18 (the #6059 dtype handling) - that date predates the
+    # vllm/vllm-omni pairing this repo now records in scripts/serve_qwen3_tts.py, so re-check
+    # upstream's value against that pairing at the next profile edit. Changing dtype moves decoder
+    # numerics, so any change is listen-gated.
     dtype: bfloat16
     # Tuned for Base voice clone; CustomVoice / VoiceDesign are TTFA-optimal at 1.
     max_num_seqs: 64
