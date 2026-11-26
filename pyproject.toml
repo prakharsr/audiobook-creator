@@ -228,3 +228,39 @@ override-dependencies = [
     "argcomplete==3.6.3",
     "docx2txt==0.9",
 ]
+
+# The lint config is this table, because there was none before 2026-11-27: the repo had never been
+# linted repo-wide, and `ruff check .` (0.14.5, from the dev extra - ruff is not in the image, so
+# none of this moves the shipped set) reported 31 E402 findings, "module level import not at top of
+# file". Every one of those 31 is an ordering the code needs, not mess to tidy, so they are exempted
+# here by rule with the reason stated per entry - rather than by moving the import, which would
+# change WHEN the environment is read, and rather than by 31 inline directives, which no one can
+# review as a set. A file not named below is held to the rule, and a new entry point has to add
+# itself with its reason. The one E402 site that was mess rather than ordering - the
+# `utils.llm_settings` import sitting below this module's own logger in
+# `utils/audio_quality_analysis.py` - was moved to the top block instead of being exempted.
+[tool.ruff.lint.per-file-ignores]
+# Entry points and stage modules that run `load_dotenv()` before importing `utils.llm_settings`,
+# which reads the environment at import time (its settings are module-level `os.environ.get` calls,
+# e.g. `AUDIO_QUALITY_MAX_RETRIES`, `TTS_MODEL`). Importing that module at the top of these files
+# would freeze whatever the process was started with and leave the `.env` file inert for it.
+"add_emotion_tags.py" = ["E402"]
+"generate_audiobook.py" = ["E402"]
+"generate_voice_designs.py" = ["E402"]
+"identify_characters_and_output_book_to_jsonl.py" = ["E402"]
+"utils/add_emotion_tags_to_text.py" = ["E402"]
+"utils/check_if_audio_generator_api_is_up.py" = ["E402"]
+"utils/generate_audio_samples.py" = ["E402"]
+"utils/reference_clip_generation.py" = ["E402"]
+"utils/voice_design_generation.py" = ["E402"]
+# Script-style tests and QA harnesses - the repo's guards run as scripts, not under a runner, so
+# they prepend the repo root to `sys.path` (the `scripts/qa` ones prepend that directory too,
+# because one probe imports a helper out of another harness) before the project imports those
+# inserts make importable, and then load the repo's `.env` by path. Moving the imports above the
+# inserts breaks the run; the third-party imports in the same block are late for the same reason.
+"scripts/qa/base_stage_concurrency_probe.py" = ["E402"]
+"scripts/qa/voice_design_ab_test.py" = ["E402"]
+"scripts/qa/voice_design_morph_probe.py" = ["E402"]
+"tests/test_char_id_checkpoint.py" = ["E402"]
+"tests/test_character_name_resolution.py" = ["E402"]
+"tests/test_voice_design_parallel.py" = ["E402"]
