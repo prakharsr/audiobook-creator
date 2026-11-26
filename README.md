@@ -173,23 +173,30 @@ Watch the demo video:
 
    ```bash
    # Reference-clip generation (Step 3.6)
-   ./scripts/serve_qwen3_tts.sh voicedesign   # serves the VoiceDesign model on port 8091
+   ./scripts/serve_qwen3_tts.sh voicedesign   # serves the VoiceDesign model, on 8091 unless .env says otherwise
 
    # Audiobook generation with voice cloning (Step 4)
-   ./scripts/serve_qwen3_tts.sh base          # serves the Base model on port 8092
+   ./scripts/serve_qwen3_tts.sh base          # serves the Base model, on 8092 unless .env says otherwise
    ```
+
+   Run it from the environment where vllm-omni is installed: the wrapper ends by replacing itself with `vllm serve`, so activate that virtualenv (or put its `bin/` on `PATH`) first. If you don't, it stops with `vllm executable not found on PATH` and a hint about reinstalling, which is not the cause.
 
    The server exposes the standard OpenAI-compatible `/v1/audio/speech` endpoint. The audiobook app calls it via HTTP and does not need to be on the same machine. The model name and port for each role come from the same `.env` keys the app uses to call them (`QWEN3_TTS_VOICE_DESIGN_*` / `QWEN3_TTS_CLONE_*`), so the server and client stay in sync.
 
    **Run one server at a time.** The pipeline is designed so only one model occupies the GPU at any moment — the text LLM is unloaded before the VoiceDesign server starts, and the VoiceDesign server is stopped before the Base server starts (the app's Step 3.5 / 3.6 / 4 instructions walk you through this). Because each server owns the whole GPU while it runs, the default profile pushes GPU utilization and concurrency higher than the conservative upstream defaults.
 
-   **Deploy profiles** (set `QWEN3_TTS_DEPLOY_PROFILE` in `.env`, or keep the default):
+   **Deploy profiles** — six profiles ship in [`tts_configs/`](tts_configs/), one per machine shape. `QWEN3_TTS_DEPLOY_PROFILE` selects one by path; with that variable unset the wrapper takes `tts_configs/qwen3_tts_dual_gpu.yaml` (its `DEFAULT_PROFILE`), which assumes **two** GPUs — select `single_gpu` on purpose if you have one:
 
-   | Profile | When to use |
-   |---|---|
-   | `tts_configs/qwen3_tts_single_gpu.yaml` *(default)* | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages on GPU 0; raised `gpu_memory_utilization` and stage-0 concurrency. |
-   | `tts_configs/qwen3_tts_dual_gpu.yaml` | Two GPUs — Talker on GPU 0, Code2Wav on GPU 1, high concurrency. |
-   | `tts_configs/qwen3_tts_stock.yaml` | Conservative upstream defaults (verified on H100). Safe fallback. |
+   | Profile | When to use | As shipped (stage 0 / stage 1) |
+   |---|---|---|
+   | `tts_configs/qwen3_tts_dual_gpu.yaml` *(the wrapper's default)* | Two GPUs: Talker on GPU 0, Code2Wav on GPU 1, high concurrency. | `devices` 0 / 1, `max_num_seqs` 64 / 10, `gpu_memory_utilization` 0.3 / 0.3 |
+   | `tts_configs/qwen3_tts_single_gpu.yaml` | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6, 0.4 / 0.4 |
+   | `tts_configs/qwen3_tts_stock.yaml` | Conservative fallback; its header records a 1× H100 verification, and both stages sit on one device. | `devices` 0 / 0, `max_num_seqs` 64, 0.3 / 0.3 |
+   | `tts_configs/qwen3_tts_dual_gpu_nostream.yaml` | Probe-only. Its own header records that nothing in the stack reads its `codec_streaming` key, so it does not isolate streaming. | as `dual_gpu` |
+   | `tts_configs/qwen3_tts_dual_gpu_piecewise.yaml` | Probe-only: stage 0 with `cudagraph_mode: PIECEWISE`, kept for the per-request-seed question. Slower stage-0 decode; not for a production clip run. | as `dual_gpu`, stage 0 PIECEWISE |
+   | `tts_configs/qwen3_tts_dual_gpu_piecewise_nogpg.yaml` | Probe-only: the above with `code_predictor_prefix_graphs: false`, the single-variable cross-request test. | as `dual_gpu_piecewise` |
+
+   The numbers in the last column are the values in those files today — every one of them is overridable from `.env` (below), which is the intended way to fit them to your card.
 
    **Tuning for your card** — override these in `.env` (all optional; blank keeps the profile value), then watch `nvidia-smi` and raise them until just before OOM:
 
@@ -380,7 +387,7 @@ LLM_REASONING_EFFORT=xhigh
 LLM_REASONING_EFFORT_SPEAKER_MATCHING=low
 ```
 
-(`NO_THINK_MODE=false` tells the app to send `enable_thinking` / `preserve_thinking` / `reasoning_effort` with every request; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema; the two reasoning-level vars set the per-task levels.)<think>` tags; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema.)
+(`NO_THINK_MODE=false` tells the app to send `enable_thinking` / `preserve_thinking` / `reasoning_effort` with every request; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema; the two reasoning-level vars set the per-task levels.) Both knobs are read from the environment as text and compared against the exact lower-case string `true`, so `NO_THINK_MODE=True` with a capital `T` means thinking stays on.
 
 **Alternative :** [unsloth/Qwen3.6-27B-GGUF](https://huggingface.co/unsloth/Qwen3.6-27B-GGUF) — dense 4-bit GGUF. If you run it with thinking disabled, set `NO_THINK_MODE=true` and `LLM_SCHEMA_REASONING_FIELDS=true` so the schema forces explicit reasoning fields and recovers most of the accuracy lost without native thinking.
 
@@ -410,7 +417,7 @@ Choose the value of **TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE** based on your avail
 
 #### For Qwen3-TTS:
 
-- **Qwen3-TTS**: `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` controls concurrent HTTP requests to the vllm-omni server. Start with 1–4 and increase based on your GPU VRAM and the vllm-omni server's `max_num_seqs` setting.
+- **Qwen3-TTS**: `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` controls concurrent HTTP requests to the vllm-omni server during audiobook generation. Keep it at or below stage-0 concurrency — the smaller of the profile's stage-0 `max_num_seqs` and the `Maximum concurrency for 4096 tokens per request` figure the server prints at boot — and raise it from 1–4 while watching the GPU. It does not affect the reference-clip step: clips are rendered one at a time regardless of this setting (`REF_CLIP_CONCURRENCY` in `utils/llm_settings.py`).
 
 </details>
 

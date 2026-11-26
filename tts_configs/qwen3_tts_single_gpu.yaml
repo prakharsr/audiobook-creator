@@ -1,7 +1,10 @@
 # Qwen3-TTS single-GPU full-card deploy profile.
 #
-# This is the DEFAULT profile for audiobook-creator. It targets a single
-# consumer GPU (developed against an RTX 5070 Ti, 16 GB) where the audiobook
+# This is the profile for a single consumer GPU: select it with
+# QWEN3_TTS_DEPLOY_PROFILE=tts_configs/qwen3_tts_single_gpu.yaml, because the serve
+# wrapper's default is qwen3_tts_dual_gpu.yaml (DEFAULT_PROFILE in
+# scripts/serve_qwen3_tts.py, which assumes two GPUs). It targets one card (developed
+# against an RTX 5070 Ti, 16 GB) where the audiobook
 # pipeline runs strictly one model at a time -- the text LLM is unloaded before
 # the VoiceDesign server starts, and the VoiceDesign server is stopped before
 # the Base/clone server starts (see app.py Step 3.5 / 3.6 / 4 instructions).
