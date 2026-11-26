@@ -23,9 +23,12 @@ so over-firing is measured as well as under-firing):
                                            bundle the baseline render has to record (plan 6.7)
                                            includes QWEN3_TTS_MAX_NEW_TOKENS, which is a count.
   2. Step 0's grep selects every knob the  - the engine choice (TTS_MODEL), the deploy profile,
-     runbook reads off the snapshot          the memory fractions and both concurrency caps are
-                                           decided only by this file, so a prefix list that
-                                           stops matching one of them leaves the run blind.
+     runbook reads off the snapshot, and     the memory fractions, both stage concurrency caps,
+     every one of those names exists         the two batch caps and both server URLs are decided
+                                             only by this file, so a prefix list that stops
+                                             matching one of them leaves the run blind. The list
+                                             is fed to grep as its own stdin, so each name is
+                                             also required to be defined in .env_sample.
   3. Both boot steps say the venv must be  - scripts/serve_qwen3_tts.py ends in os.execvp("vllm",
      on PATH                                 ...), so .venv/bin/python boots only if .venv/bin
                                            is on PATH; the wrapper's own error message blames
@@ -120,8 +123,10 @@ PREVIOUS_PLAIN_NAMES = [
     "TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE",
 ]
 
-# Every knob the runbook says it reads out of env_snapshot.txt (item 16's engine choice, the
-# profile, the two memory fractions, the two concurrency caps and both server URLs).
+# Every knob the runbook says it reads out of env_snapshot.txt: the engine path (TTS_MODEL), the
+# profile, the two memory fractions, the two stage-0/1 concurrency caps, the reference-clip and
+# render batch caps, and both server URLs. Case 2 now cross-checks these names against
+# .env_sample, because they are fed to grep as their own stdin and a stale name matches itself.
 KNOBS_THE_RUN_READS = [
     "TTS_MODEL",
     "QWEN3_TTS_DEPLOY_PROFILE",
@@ -133,7 +138,6 @@ KNOBS_THE_RUN_READS = [
     "QWEN3_TTS_CLONE_BASE_URL",
     "QWEN3_TTS_REF_CLIP_CONCURRENCY",
     "TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE",
-    "QWEN3_TTS_INFERENCE_MODE",
 ]
 
 # The filter as step 0 carried it before the 2026-11-09 fix: a credential word ANYWHERE in the
@@ -371,6 +375,18 @@ def check_step0_grep_selects_knobs(grep_pattern: str) -> None:
             f"step 0's grep prefix list does not capture {missed}, and the runbook reads those "
             "values off env_snapshot.txt (the engine path, the profile, the KV/memory knobs and "
             "the render's concurrency): a run would report them as absent from .env."
+        )
+    # The stdin above is the list itself, so grep cannot tell whether these names exist: only
+    # .env_sample can. Without this half, an invented or renamed knob passes while a real knob
+    # that stopped being defined goes unnoticed.
+    defined = env_sample_definitions()
+    undefined = sorted(name for name in KNOBS_THE_RUN_READS if name not in defined)
+    if undefined:
+        raise AssertionError(
+            f"the runbook's knob list asserts it reads {undefined}, which .env_sample never "
+            "defines: the list is fed to grep as its own stdin, so a stale or invented name "
+            "matches itself here, and a knob really renamed in .env_sample would slip through "
+            "the same way."
         )
 
 
