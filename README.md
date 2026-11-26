@@ -190,9 +190,9 @@ Watch the demo video:
    | Profile | When to use | As shipped (stage 0 / stage 1) |
    |---|---|---|
    | `tts_configs/qwen3_tts_dual_gpu.yaml` *(the wrapper's default)* | Two GPUs: Talker on GPU 0, Code2Wav on GPU 1, high concurrency. | `devices` 0 / 1, `max_num_seqs` 64 / 10, `gpu_memory_utilization` 0.3 / 0.3 |
-   | `tts_configs/qwen3_tts_single_gpu.yaml` | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6, 0.4 / 0.4 |
-   | `tts_configs/qwen3_tts_stock.yaml` | Conservative fallback; its header records a 1× H100 verification, and both stages sit on one device. | `devices` 0 / 0, `max_num_seqs` 64, 0.3 / 0.3 |
-   | `tts_configs/qwen3_tts_dual_gpu_nostream.yaml` | Probe-only. Its own header records that nothing in the stack reads its `codec_streaming` key, so it does not isolate streaming. | as `dual_gpu` |
+   | `tts_configs/qwen3_tts_single_gpu.yaml` | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6 / 10, `gpu_memory_utilization` 0.4 / 0.45 |
+   | `tts_configs/qwen3_tts_stock.yaml` | Conservative fallback; its header records a 1× H100 verification, and both stages sit on one device. | `devices` 0 / 0, `max_num_seqs` 64 / 64, `gpu_memory_utilization` 0.3 / 0.3 |
+   | `tts_configs/qwen3_tts_dual_gpu_nostream.yaml` | Probe-only: it differs from `dual_gpu` in one key, `codec_streaming`, and the recorded audit (`docs/prerelease_productionize_implementation_handoff.md`, read at 0.34.0) is that no code reads that key out of deploy config — so it isolates nothing. | as `dual_gpu` |
    | `tts_configs/qwen3_tts_dual_gpu_piecewise.yaml` | Probe-only: stage 0 with `cudagraph_mode: PIECEWISE`, kept for the per-request-seed question. Slower stage-0 decode; not for a production clip run. | as `dual_gpu`, stage 0 PIECEWISE |
    | `tts_configs/qwen3_tts_dual_gpu_piecewise_nogpg.yaml` | Probe-only: the above with `code_predictor_prefix_graphs: false`, the single-variable cross-request test. | as `dual_gpu_piecewise` |
 
