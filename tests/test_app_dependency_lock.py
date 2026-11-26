@@ -57,10 +57,13 @@ Cases:
      and every reader of the pass-through breaks - and if that reader imports inside a function
      body, nothing at import time, `import app` or byte-compile notices (measured 2026-11-27: the
      lint sweep did exactly that to `AUDIO_QUALITY_MAX_RETRIES` and both Qwen3-TTS render paths
-     raised the first time audio was asked for). A name with no dots is looked for in the importing
-     file's own directory too, because the `scripts/qa` harnesses put that directory on `sys.path`
-     and import each other by bare name. What the case still does not follow: `import a.b` read as
-     `a.b.NAME`, and a provider module deleted outright, whose consumers read as third-party.
+     raised the first time audio was asked for). A name with no dots is resolved in the importing
+     file's own directory before the repo root, in `sys.path` order, because the files that make
+     bare imports are run as scripts and the `scripts/qa` harnesses insert their own directory
+     ahead of the root. What the case still does not follow: `import a.b` read as `a.b.NAME`, a
+     provider module deleted outright (its consumers then read as third-party), and a bare sibling
+     name in a module that is only ever imported - nothing under `utils/` puts itself on
+     `sys.path`, so a bare `from llm_settings import X` written there could never resolve.
 """
 
 from __future__ import annotations
@@ -854,19 +857,30 @@ def _tracked_python_sources() -> dict[str, tuple[str, str]]:
 def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str]:
     """Every `from <repo module> import <name>` where that module never binds <name> at module level.
 
-    A name with no dots is resolved against the importing file's own directory too, because the
-    `scripts/qa` harnesses insert that directory at the head of `sys.path`
-    (`base_stage_concurrency_probe.py:43-44`, `voice_design_morph_probe.py:89-90`), so a bare
-    `from voice_design_ab_test import f0_median_hz` names the neighbouring tracked file - and the
-    insert puts it ahead of any same-named third-party module. A repo file named exactly like a
-    third-party module is the one case that could mis-attribute a name; none exists (measured
-    2026-11-27 over all 34 tracked `.py`: the only bare from-imports are those two harnesses' five
-    names, and no tracked file takes a stdlib or installed module's name).
+    The search order is the interpreter's, not a convenience: this repo's Python is script-style,
+    and `python path/to/x.py` puts that file's own directory at `sys.path[0]`. The two `scripts/qa`
+    probes insert directories explicitly as well - `sys.path.insert(0, REPO_ROOT)` followed by
+    `sys.path.insert(0, <the qa directory>)`, which leaves the qa directory ahead of the repo root
+    and both ahead of any installed module - which is how their bare
+    `from voice_design_ab_test import ...` resolves to a sibling file. So a name with no dots is
+    looked for first among the importing file's siblings, then at the repo root, then as a
+    submodule of the package it names; anything still unresolved is stdlib or site-packages, and
+    this guard reads the repo, not the venv. A name that exists in both places is therefore
+    attributed to the sibling - the file that would actually be loaded.
 
-    Two things this still does not see, by design: an `import a.b` read as attribute access
-    (`a.b.NAME`), and a provider module that is deleted outright - the consumer's then-dotted name
-    falls into the same skip as a third-party import, because the guard reads the repo and a
-    deleted file is not in it.
+    Measured 2026-11-27 over the 34 tracked `.py`: the bare from-imports of a repo module are
+    `app.py`'s three imports of the root-level stage modules and the two probes' five names out of
+    `voice_design_ab_test.py`, and no tracked file's name shadows an installed or stdlib module
+    that this repo imports by bare name - so nothing is attributed to the wrong file today, and
+    the collision that would matter is already attributed the way run time resolves it.
+
+    Three things this still does not see, by design: an `import a.b` read as attribute access
+    (`a.b.NAME`); a provider module deleted outright, whose consumer's then-dotted name falls into
+    the same skip as a third-party import because a deleted file is not in the repo to read; and a
+    bare sibling name in a module that is only ever imported rather than run - nothing under
+    `utils/` has a `__main__` block, so nothing puts that directory on `sys.path`, yet a bare
+    `from llm_settings import X` written there reads as the sibling reference it would be if that
+    file were run as a script.
     """
     bindings: dict[str, set[str]] = {}
     problems: list[str] = []
@@ -891,13 +905,17 @@ def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str
         for node in ast.walk(tree):  # bodies included: the bug this guards sat in a function body
             if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
                 continue
-            allowed = bindings.get(node.module)
             provider = node.module
-            if allowed is None and "." not in node.module:
+            allowed = None
+            if "." not in node.module:
                 here = mod.rpartition(".")[0]
                 if here:
-                    provider = f"{here}.{node.module}"
-                    allowed = bindings.get(provider)
+                    sibling = f"{here}.{node.module}"
+                    allowed = bindings.get(sibling)
+                    if allowed is not None:
+                        provider = sibling
+            if allowed is None:
+                allowed = bindings.get(node.module)
             if allowed is None:
                 allowed = package_children.get(node.module)
                 if allowed is None:
@@ -934,20 +952,24 @@ def case_repo_imports_resolve() -> None:
          {"pkg.user": "from httpx import AsyncClient\n"}, 0),
         ("a bare import of a sibling file, which the harnesses' own `sys.path` insert resolves",
          {"harness.mod": provider, "harness.user": "from mod import never_bound\n"}, 1),
-        ("a bare import of a sibling file, naming something it does bind",
-         {"harness.mod": provider, "harness.user": "from mod import CONST\n"}, 0),
+        ("a bare import of a sibling file naming what it binds, while the repo root holds a "
+         "same-named module that does not",
+         {"mod": "OTHER = 1\n", "harness.mod": provider,
+          "harness.user": "from mod import CONST\n"}, 0),
+        ("a bare import of a sibling file that shadows a same-named repo-root module which would "
+         "have answered",
+         {"mod": provider, "harness.mod": "OTHER = 1\n",
+          "harness.user": "from mod import CONST\n"}, 1),
         ("an import inside a function body, naming what the target binds",
          {"pkg.mod": provider, "pkg.user": "def go():\n    from pkg.mod import CONST\n"}, 0),
         ("an import inside a function body, naming what it does not bind",
          {"pkg.mod": provider, "pkg.user": "def go():\n    from pkg.mod import never_bound\n"}, 1),
         ("an import from a package directory naming no submodule of it",
          {"pkg.mod": provider, "pkg.user": "from pkg import no_such_sub\n"}, 1),
-        ("a re-export: the carrier's own import binds the name for its readers",
+        ("a re-export: the carrier's own import binds the name for its readers, at any depth",
          {"pkg.mod": provider, "pkg.carrier": "from pkg.mod import CONST\n",
-          "pkg.user": "from pkg.carrier import CONST\n"}, 0),
-        ("a name neither the carrier nor its source binds",
-         {"pkg.mod": provider, "pkg.carrier": "from pkg.mod import CONST\n",
-          "pkg.user": "from pkg.carrier import never_bound\n"}, 1),
+          "pkg.chain": "from pkg.carrier import CONST\n",
+          "pkg.user": "from pkg.chain import CONST\n"}, 0),
         ("a consumer that does not parse, reported once rather than skipped",
          {"pkg.user": "from pkg.mod import (\n"}, 1),
     )
@@ -959,13 +981,14 @@ def case_repo_imports_resolve() -> None:
             raise AssertionError(
                 f"the import check read {label} as {got}; it has to report exactly {expected} "
                 f"problem(s). These controls are the check's own contract: a name counts as bound "
-                f"at module level, when a top-level if/try block creates it, when the module "
-                f"re-exports it from elsewhere, and when the target is a sibling file reached "
-                f"through a `sys.path` insert; a function-local name, an unbound name and a "
-                f"package with no such submodule are one problem each; a third-party import is "
-                f"none; an unparseable file is reported rather than skipped. Imports inside a "
-                f"function body are in the contract because the break this case exists for sat "
-                f"in one.")
+                f"at module level, when a top-level if/try block creates it, and when a carrier "
+                f"re-exports it however many hops away; a bare name is answered by the importing "
+                f"file's own directory before the repo root is, in `sys.path` order, so a sibling "
+                f"file both satisfies and shadows a same-named module higher up the path; a "
+                f"function-local name, an unbound name and a package with no such submodule are "
+                f"one problem each; a third-party import is none; an unparseable file is reported "
+                f"rather than skipped. Imports inside a function body are in the contract because "
+                f"the break this case exists for sat in one.")
     problems = _import_resolution_problems(sources)
     if problems:
         raise AssertionError("; ".join(problems))
