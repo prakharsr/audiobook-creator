@@ -60,7 +60,7 @@ LOCK = REPO_ROOT / "uv.lock"
 REQUIREMENTS = REPO_ROOT / "requirements.txt"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 
-PROJECT_NAME = "audiobook-creator"  # noqa: F841 - kept for readers locating the project in the lock
+PROJECT_NAME = "audiobook-creator"  # nothing reads it: it is the name to grep for in uv.lock
 DEV_EXTRA = "dev"
 SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
 # The pair the shipped image has installed against textract's narrower caps since
