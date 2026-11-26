@@ -131,7 +131,7 @@ Watch the demo video:
     --workers 1
    ```
 
-   The tag is a deliberate pin, not the newest image: the registry still serves `v0.2.1` for both images (read from `ghcr.io` on 2026-11-27), and the same two repositories now go up to `v0.9.2` (GPU) and `v0.10.0` (CPU). Nothing in this repository reads or pins the Kokoro server's version, so those newer tags are untested with this app.
+   The tag is a deliberate pin, not the newest image: the registry still serves `v0.2.1` for both images, and both repositories now go up to `v0.10.0` (read from `ghcr.io` on 2026-11-27; an earlier reading of the same repository gave `v0.9.2` for the GPU image, which was a truncated registry read and not a newer release). Nothing in this repository reads or pins the Kokoro server's version, so those newer tags are untested with this app.
 
    </details>
 
