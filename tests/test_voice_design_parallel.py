@@ -130,7 +130,8 @@ def read_map(map_path):
 def assert_context_is_same_gender_prefix(seen, gender, chars):
     """For every call to a character of this gender, existing_voices must equal
     exactly the earlier same-gender designs, in chain (sorted) order."""
-    expected_design = lambda n: f"A {gender} voice for {n} (test)"
+    def expected_design(n):
+        return f"A {gender} voice for {n} (test)"
     expected_order = sorted(n for n, g in chars if g == gender)
     calls = [ev for ev in seen if dict(chars).get(ev[0]) == gender]
     assert [ev[0] for ev in calls] == expected_order, \
