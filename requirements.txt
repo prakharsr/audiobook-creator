@@ -88,7 +88,7 @@ cachetools==7.1.4 ; sys_platform == 'linux'
     #   py-key-value-aio
 caio==0.12.10 ; sys_platform == 'linux'
     # via aiofile
-certifi==2026.5.20 ; sys_platform == 'linux'
+certifi==2026.10.18 ; sys_platform == 'linux'
     # via
     #   audiobook-creator
     #   httpcore

@@ -31,7 +31,7 @@ dependencies = [
     "botocore==1.43.29",
     "brotli==1.2.0",
     "cachetools==7.1.4",
-    "certifi==2026.5.20",
+    "certifi==2026.10.18",
     "cffi==2.0.0",
     "chardet==3.0.4",
     "charset-normalizer==3.4.7",
