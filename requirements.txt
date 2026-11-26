@@ -881,7 +881,7 @@ tzlocal==5.3.1 ; sys_platform == 'linux'
     #   extract-msg
 uncalled-for==0.6.2 ; sys_platform == 'linux'
     # via fastmcp-slim
-urllib3==2.7.0 ; sys_platform == 'linux'
+urllib3==2.8.0 ; sys_platform == 'linux'
     # via
     #   audiobook-creator
     #   botocore
