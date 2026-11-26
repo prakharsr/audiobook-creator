@@ -57,7 +57,10 @@ Cases:
      and every reader of the pass-through breaks - and if that reader imports inside a function
      body, nothing at import time, `import app` or byte-compile notices (measured 2026-11-27: the
      lint sweep did exactly that to `AUDIO_QUALITY_MAX_RETRIES` and both Qwen3-TTS render paths
-     raised the first time audio was asked for).
+     raised the first time audio was asked for). A name with no dots is looked for in the importing
+     file's own directory too, because the `scripts/qa` harnesses put that directory on `sys.path`
+     and import each other by bare name. What the case still does not follow: `import a.b` read as
+     `a.b.NAME`, and a provider module deleted outright, whose consumers read as third-party.
 """
 
 from __future__ import annotations
@@ -848,7 +851,22 @@ def _tracked_python_sources() -> dict[str, tuple[str, str]]:
 
 
 def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str]:
-    """Every `from <repo module> import <name>` where that module never binds <name> at module level."""
+    """Every `from <repo module> import <name>` where that module never binds <name> at module level.
+
+    A name with no dots is resolved against the importing file's own directory too, because the
+    `scripts/qa` harnesses insert that directory at the head of `sys.path`
+    (`base_stage_concurrency_probe.py:43-44`, `voice_design_morph_probe.py:89-90`), so a bare
+    `from voice_design_ab_test import f0_median_hz` names the neighbouring tracked file - and the
+    insert puts it ahead of any same-named third-party module. A repo file named exactly like a
+    third-party module is the one case that could mis-attribute a name; none exists (measured
+    2026-11-27 over all 34 tracked `.py`: the only bare from-imports are those two harnesses' five
+    names, and no tracked file takes a stdlib or installed module's name).
+
+    Two things this still does not see, by design: an `import a.b` read as attribute access
+    (`a.b.NAME`), and a provider module that is deleted outright - the consumer's then-dotted name
+    falls into the same skip as a third-party import, because the guard reads the repo and a
+    deleted file is not in it.
+    """
     bindings: dict[str, set[str]] = {}
     problems: list[str] = []
     for mod, (rel, text) in sources.items():
@@ -869,10 +887,16 @@ def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str
             tree = ast.parse(text)
         except SyntaxError:
             continue  # already reported above
-        for node in ast.walk(tree):
+        for node in ast.walk(tree):  # bodies included: the bug this guards sat in a function body
             if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
                 continue
             allowed = bindings.get(node.module)
+            provider = node.module
+            if allowed is None and "." not in node.module:
+                here = mod.rpartition(".")[0]
+                if here:
+                    provider = f"{here}.{node.module}"
+                    allowed = bindings.get(provider)
             if allowed is None:
                 allowed = package_children.get(node.module)
                 if allowed is None:
@@ -882,7 +906,7 @@ def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str
                     continue
                 problems.append(
                     f"{rel}:{node.lineno}: `from {node.module} import {alias.name}` - "
-                    f"{node.module} binds no {alias.name} at module level, so that import raises "
+                    f"{provider} binds no {alias.name} at module level, so that import raises "
                     f"ImportError every time the line runs"
                 )
     return problems
@@ -907,6 +931,10 @@ def case_repo_imports_resolve() -> None:
          {"pkg.mod": provider, "pkg.user": "from pkg import mod\n"}, 0),
         ("an import from a module outside the repo, which this guard does not read",
          {"pkg.user": "from httpx import AsyncClient\n"}, 0),
+        ("a bare import of a sibling file, which the harnesses' own `sys.path` insert resolves",
+         {"harness.mod": provider, "harness.user": "from mod import never_bound\n"}, 1),
+        ("a bare import of a sibling file, naming something it does bind",
+         {"harness.mod": provider, "harness.user": "from mod import CONST\n"}, 0),
         ("a consumer that does not parse, reported once rather than skipped",
          {"pkg.user": "from pkg.mod import (\n"}, 1),
     )
