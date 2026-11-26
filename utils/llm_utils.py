@@ -109,12 +109,17 @@ def clean_thinking_tags(response_text):
     return cleaned
 
 def _is_no_think_enabled():
-    return NO_THINK_MODE == True or NO_THINK_MODE == "true"
+    # Both knobs arrive as strings straight from os.environ.get, so the `== True` this line used to
+    # carry compared a str to a bool and could only ever be False - the string form is the whole
+    # test. The value is matched exactly and lower-case because .env_sample documents exactly those
+    # two spellings, and because NO_THINK_MODE's raw value is carried into the character-ID
+    # fingerprint, where re-typing it would force a fresh extraction run.
+    return NO_THINK_MODE == "true"
 
 def is_schema_reasoning_enabled():
     """Whether to include reasoning/thinking fields in pydantic output schemas.
     Controlled by LLM_SCHEMA_REASONING_FIELDS env var (default false)."""
-    return LLM_SCHEMA_REASONING_FIELDS == True or LLM_SCHEMA_REASONING_FIELDS == "true"
+    return LLM_SCHEMA_REASONING_FIELDS == "true"
 
 def check_if_have_to_include_no_think_token():
     """Deprecated: no-think is now handled exclusively via chat_template_kwargs
