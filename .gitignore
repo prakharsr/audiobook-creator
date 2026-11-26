@@ -40,7 +40,10 @@ tts_configs/.generated/
 scratch/
 
 # Provenance note for the live serving environment (a pip freeze of the editable
-# source build); the shipped pins live in requirements.txt and the README table.
+# source build). The serving stack is deliberately absent from uv.lock and
+# requirements.txt - keeping it out is what makes the app lock GPU-portable - so the
+# pairing an operator installs comes from the README's install block, not from either
+# lockfile.
 uv_pip_working_version.txt
 
 # AppleDouble sidecar files left by macOS on this shared volume.
