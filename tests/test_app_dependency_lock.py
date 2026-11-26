@@ -28,10 +28,12 @@ Cases:
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, named either in the manifest or in the install file, which is what
      keeps the lock portable across GPUs (decision 2).
-  3. The image pins what it builds with    - FROM carries a full X.Y.Z and the uv layer
-     carries a full version, so neither the interpreter nor the tool that reads the lock
-     moves under the lock, and the image really installs the exported file with
-     `--no-deps`.
+  3. The image pins what it builds with    - FROM carries a full X.Y.Z (an exact `@sha256`
+     digest counts as the stronger form and is accepted), and the uv layer carries a full
+     version at or above MIN_IMAGE_UV_VERSION, so neither the interpreter nor the tool that
+     reads the lock moves under the lock - and that tool needs its own floor because it
+     verifies TLS against vendored roots, not certifi's - and the image really installs the
+     exported file with `--no-deps`.
   4. The unsatisfiable pair stays declared - the three overrides that let the image
      install newer libraries than textract allows are still in the manifest, so a
      future resolver run cannot quietly move six, argcomplete or docx2txt under it.
@@ -58,12 +60,22 @@ LOCK = REPO_ROOT / "uv.lock"
 REQUIREMENTS = REPO_ROOT / "requirements.txt"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 
-PROJECT_NAME = "audiobook-creator"
+PROJECT_NAME = "audiobook-creator"  # noqa: F841 - kept for readers locating the project in the lock
 DEV_EXTRA = "dev"
 SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
 # The pair the shipped image has installed against textract's narrower caps since
 # 0b0b558 (2025-11-15); the override is what records that reality in the lock.
 TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt")
+# A floor for the uv the image installs, and the reason is an advisory, not a preference: uv
+# verifies TLS against its own vendored webpki-root-certs bundle instead of certifi, and every
+# release before 0.13.4 trusts the emSign ECC Root CA - G3 whose intermediate CA keys were
+# compromised (GHSA-hq85-5cpj-mr62, CRITICAL; PYSEC-2026-4321). uv is what downloads and
+# unpacks every wheel this image runs, so the certifi bump inside the locked set does not cover
+# that trust path. Two weaker advisories sit under the same floor: arbitrary file write through
+# entry-point names (GHSA-4gg8-gxpx-9rph, fixed 0.11.15) and RECORD path traversal
+# (GHSA-pjjw-68hj-v9mw, fixed 0.11.6). The Windows-only wheel-extraction traversal
+# (GHSA-2cv4-cqwr-gwf7) is cleared by the same floor and cannot run on this linux image.
+MIN_IMAGE_UV_VERSION = (0, 13, 4)
 
 
 def _normalized(name: str) -> str:
@@ -99,13 +111,16 @@ def _uv_export(include_dev: bool) -> dict[str, str]:
     # project declares its dev tools as a [project.optional-dependencies] extra, so
     # `--dev` exports exactly the runtime set and the dev comparison below compares
     # nothing. The control in case 1 fails if the flag is ever changed back.
-    args += [f"--extra", DEV_EXTRA] if include_dev else ["--no-dev"]
+    args += ["--extra", DEV_EXTRA] if include_dev else ["--no-dev"]
     # uv insists on touching its cache dir even for a --frozen read of the lock, and a
     # read-only or shared cache (a sandbox, CI with a mounted cache) must not decide
-    # whether the closure can be checked.
-    env = {**os.environ, "UV_CACHE_DIR": tempfile.mkdtemp(prefix="audiobook-uv-cache-")}
-    proc = subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True,
-                          timeout=300, env=env)
+    # whether the closure can be checked. The directory goes away with the export: `mkdtemp`
+    # left one behind per call, so every run of this guard piled two more into the temp dir and
+    # a CI loop filled it up a session at a time.
+    with tempfile.TemporaryDirectory(prefix="audiobook-uv-cache-") as cache_dir:
+        env = {**os.environ, "UV_CACHE_DIR": cache_dir}
+        proc = subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True,
+                              timeout=300, env=env)
     if proc.returncode != 0:
         raise AssertionError(
             f"`{' '.join(args)}` failed ({proc.returncode}): {proc.stderr.strip()[:400] or 'no stderr'}"
@@ -177,6 +192,23 @@ def case_lock_and_install_file_agree() -> None:
             f"again, which is how the closure stopped matching the lock in the first place"
         )
 
+    # Counted around a fresh export rather than over the temp dir as found, so a directory left
+    # by another process's run cannot redden this case.
+    temp_root = Path(tempfile.gettempdir())
+
+    def cache_dirs() -> int:
+        return sum(1 for _ in temp_root.glob("audiobook-uv-cache-*"))
+
+    before = cache_dirs()
+    _uv_export(include_dev=False)
+    grown = cache_dirs() - before
+    if grown > 0:
+        raise AssertionError(
+            f"one export left {grown} uv cache director{'y' if grown == 1 else 'ies'} under "
+            f"{temp_root}: uv needs a writable cache dir even for a `--frozen` read, so the "
+            f"guard creates one per export and must remove it again"
+        )
+
 
 def _bare_name(requirement: str) -> str:
     """Project name of a PEP 508 requirement string, as the manifest declares them:
@@ -241,6 +273,20 @@ def _build_toolchain_problems(dockerfile: str) -> list[str]:
     elif not any(re.search(r"\buv==\d+\.\d+\.\d+\b", line) for line in uv_lines):
         problems.append("`pip install uv` is unpinned: the image's uv moves whenever the base "
                         "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt")
+    else:
+        pinned = [tuple(int(part) for part in match.groups()) for line in uv_lines
+                  if (match := re.search(r"\buv==(\d+)\.(\d+)\.(\d+)\b", line))]
+        behind = [".".join(map(str, version)) for version in pinned
+                  if version < MIN_IMAGE_UV_VERSION]
+        if behind:
+            problems.append(
+                f"`pip install uv` pins {behind}, below "
+                f"{'.'.join(map(str, MIN_IMAGE_UV_VERSION))}: uv checks TLS against its own "
+                f"vendored root-certs bundle rather than certifi, so that uv still trusts the "
+                f"compromised emSign ECC Root CA - G3 (GHSA-hq85-5cpj-mr62, CRITICAL) while it "
+                f"downloads the wheels this image runs on - the certifi bump inside the locked "
+                f"set does not reach it - and the same floor clears the entry-point file-write "
+                f"(0.11.15) and RECORD-traversal (0.11.6) advisories")
     return problems
 
 
@@ -262,18 +308,47 @@ def _image_install_problems(dockerfile: str) -> list[str]:
     return problems
 
 
-def case_image_pins_its_python_patch() -> None:
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+def _base_python_problems(dockerfile: str) -> list[str]:
+    """The interpreter pin as a problem list. A floating minor tag (`3.12-slim`) means the
+    interpreter - and with it every CPython security fix - changes whenever the base image is
+    rebuilt, so the lock alone stops reproducing the build. A `@sha256` digest is a *stronger*
+    pin than a bare tag, so the digest suffix is resolved before the tag is judged instead of
+    being reported: rejecting it would push the image back towards the weaker floating form."""
     base = re.search(r"(?m)^FROM\s+python:([^\s]+)", dockerfile)
     if base is None:
-        raise AssertionError("Dockerfile has no `FROM python:...` line to read a pin from")
-    tag = base.group(1)
+        return ["Dockerfile has no `FROM python:...` line to read a pin from"]
+    tag, sep, digest = base.group(1).partition("@")
+    problems: list[str] = []
     if not re.fullmatch(r"3\.12\.\d+(-slim)?", tag):
-        raise AssertionError(
-            f"Dockerfile base is `python:{tag}`: a moving minor tag (`3.12-slim`) means the "
-            f"interpreter - and with it every CPython security fix - changes whenever the "
-            f"base image is rebuilt, so the lock alone does not reproduce the build"
-        )
+        problems.append(
+            f"Dockerfile base is `python:{base.group(1)}`: a moving minor tag (`3.12-slim`) means "
+            f"the interpreter - and with it every CPython security fix - changes whenever the "
+            f"base image is rebuilt, so the lock alone does not reproduce the build")
+    elif sep and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        problems.append(
+            f"Dockerfile base pins `{sep}{digest}`: a digest is the strongest pin available, but "
+            f"a truncated or non-hex digest is not what a registry resolves")
+    return problems
+
+
+def case_image_pins_its_python_patch() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    digest = "sha256:" + "ab12" * 16
+    for text, must_report in (
+        ("FROM python:3.12-slim\n", True),
+        (f"FROM python:3.12-slim@{digest}\n", True),
+        (f"FROM python:3.12.16-slim@{digest}\n", False),
+        (f"FROM python:3.12.16-slim@{digest[:20]}\n", True),
+    ):
+        reported = bool(_base_python_problems(text))
+        if reported != must_report:
+            raise AssertionError(
+                f"the base-image check reads `{text.strip()}` as "
+                f"{'a problem' if reported else 'clean'}, but the rule is: a full patch number "
+                f"required, an exact `@sha256:<64 hex>` digest accepted as the stronger form")
+    problems = _base_python_problems(dockerfile)
+    if problems:
+        raise AssertionError("; ".join(problems))
     stripped = _image_install_problems("FROM python:3.12.16-slim\nRUN apt-get update\n")
     if len(stripped) != 2:
         raise AssertionError(
@@ -286,6 +361,22 @@ def case_image_pins_its_python_patch() -> None:
         raise AssertionError(
             f"`RUN pip install uv` without a version must be reported, got {unpinned}: the "
             f"toolchain check has stopped looking"
+        )
+    # The advisory floor has to bite on the pinned form, or the image can sit on a uv that
+    # trusts a compromised root while every case here stays green.
+    floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
+    behind = _build_toolchain_problems("FROM python:3.12.16-slim\nRUN pip install uv==0.8.11\n")
+    if len(behind) != 1:
+        raise AssertionError(
+            f"uv 0.8.11 predates {'/'.join(map(str, MIN_IMAGE_UV_VERSION))} and must be reported "
+            f"(GHSA-hq85-5cpj-mr62: its vendored root store still trusts the compromised emSign "
+            f"intermediates), got {behind}: the advisory floor has stopped looking"
+        )
+    at_floor = _build_toolchain_problems(f"FROM python:3.12.16-slim\nRUN pip install uv=={floor}\n")
+    if at_floor:
+        raise AssertionError(
+            f"uv {floor} clears every advisory the floor names and must pass, got {at_floor}: "
+            f"the floor is being read as something other than a floor"
         )
     problems = _image_install_problems(dockerfile) + _build_toolchain_problems(dockerfile)
     if problems:
@@ -340,7 +431,16 @@ def case_manifest_pins_match_the_lock() -> None:
 
 def case_textract_overrides_are_still_declared() -> None:
     manifest = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    overrides = {_normalized(str(r).split("[", 1)[0].split(">=", 1)[0].split("==", 1)[0])
+    specifier_control = {spec: _bare_name(spec) for spec in
+                         ("six<2", "argcomplete>=3.5,<4", "docx2txt[all]==0.9", 'uvicorn[standard]>=0.30; sys_platform == "linux"')}
+    if specifier_control != {"six<2": "six", "argcomplete>=3.5,<4": "argcomplete",
+                             "docx2txt[all]==0.9": "docx2txt",
+                             'uvicorn[standard]>=0.30; sys_platform == "linux"': "uvicorn"}:
+        raise AssertionError(
+            f"a requirement written with a specifier other than == is not read as its package "
+            f"name: {specifier_control}. Splitting on `>=` and `==` alone reads `six<2` as a "
+            f"package called six<2, so a correct tighter override would be reported as missing")
+    overrides = {_bare_name(str(r))
                  for r in manifest.get("tool", {}).get("uv", {}).get("override-dependencies", [])}
     missing = [name for name in TEXTRACT_OVERRIDES if name not in overrides]
     if missing:

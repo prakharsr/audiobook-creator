@@ -22,13 +22,18 @@ RUN apt-get update && apt-get install -y \
     libnss3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv package manager, pinned on purpose. uv is the tool that reads uv.lock and
-# wrote requirements.txt, so an unpinned `pip install uv` moves the build every time the
-# base layer is rebuilt (it takes 0.13.9 today, while the committed lock and export came
-# from 0.8.11). 0.8.11 is the version verified to regenerate requirements.txt
-# byte-for-byte; the offline guard tests/test_app_dependency_lock.py reddens if this line
-# loses its version.
-RUN pip install uv==0.8.11
+# Install uv - the tool that installs the locked closure below - pinned, and pinned forward.
+# Every uv before 0.13.4 verifies TLS against a vendored copy of the root-certs bundle that
+# still trusts the emSign ECC Root CA - G3, whose intermediate CA keys were compromised
+# (GHSA-hq85-5cpj-mr62, CRITICAL). It is uv, not certifi, that fetches the wheels this image
+# runs on, so the certifi bump inside requirements.txt does not cover this step. The same floor
+# clears GHSA-4gg8-gxpx-9rph (fixed 0.11.15) and GHSA-pjjw-68hj-v9mw (0.11.6). The pin is not
+# paid for in reproducibility: measured 2026-11-26, uv 0.13.4 exports the committed uv.lock with
+# the same 197 name==version pairs the 0.8.11 export carried (the only difference is the -o path
+# written into the generated header). The offline guard tests/test_app_dependency_lock.py reddens
+# if this line loses its version or drops below that floor; only a docker build can confirm
+# 0.13.4 still takes the install flags below.
+RUN pip install uv==0.13.4
 
 # Install Calibre
 RUN curl -sS https://download.calibre-ebook.com/linux-installer.sh | sh /dev/stdin
