@@ -935,6 +935,18 @@ def case_repo_imports_resolve() -> None:
          {"harness.mod": provider, "harness.user": "from mod import never_bound\n"}, 1),
         ("a bare import of a sibling file, naming something it does bind",
          {"harness.mod": provider, "harness.user": "from mod import CONST\n"}, 0),
+        ("an import inside a function body, naming what the target binds",
+         {"pkg.mod": provider, "pkg.user": "def go():\n    from pkg.mod import CONST\n"}, 0),
+        ("an import inside a function body, naming what it does not bind",
+         {"pkg.mod": provider, "pkg.user": "def go():\n    from pkg.mod import never_bound\n"}, 1),
+        ("an import from a package directory naming no submodule of it",
+         {"pkg.mod": provider, "pkg.user": "from pkg import no_such_sub\n"}, 1),
+        ("a re-export: the carrier's own import binds the name for its readers",
+         {"pkg.mod": provider, "pkg.carrier": "from pkg.mod import CONST\n",
+          "pkg.user": "from pkg.carrier import CONST\n"}, 0),
+        ("a name neither the carrier nor its source binds",
+         {"pkg.mod": provider, "pkg.carrier": "from pkg.mod import CONST\n",
+          "pkg.user": "from pkg.carrier import never_bound\n"}, 1),
         ("a consumer that does not parse, reported once rather than skipped",
          {"pkg.user": "from pkg.mod import (\n"}, 1),
     )
@@ -945,9 +957,14 @@ def case_repo_imports_resolve() -> None:
         if len(got) != expected:
             raise AssertionError(
                 f"the import check read {label} as {got}; it has to report exactly {expected} "
-                f"problem(s) - a pass-through name, a function-local name and a missing name are "
-                f"each one problem, a submodule import and a third-party import are none, and an "
-                f"unparseable file has to be reported rather than skipped")
+                f"problem(s). These controls are the check's own contract: a name counts as bound "
+                f"at module level, when a top-level if/try block creates it, when the module "
+                f"re-exports it from elsewhere, and when the target is a sibling file reached "
+                f"through a `sys.path` insert; a function-local name, an unbound name and a "
+                f"package with no such submodule are one problem each; a third-party import is "
+                f"none; an unparseable file is reported rather than skipped. Imports inside a "
+                f"function body are in the contract because the break this case exists for sat "
+                f"in one.")
     problems = _import_resolution_problems(sources)
     if problems:
         raise AssertionError("; ".join(problems))
