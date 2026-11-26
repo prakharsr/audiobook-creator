@@ -44,10 +44,17 @@ jobs:
         run: python -m pip install --no-cache-dir uv==0.13.4
 
       - name: Build the environment from the lockfile only
-        # `--frozen`: never re-resolve; the committed uv.lock decides. It resolves for linux
-        # alone ([tool.uv] `environments`), which is why this job is ubuntu-latest. `--extra dev`
-        # adds the lint and type-stub pins, which the runtime image deliberately leaves behind.
-        run: uv sync --frozen --extra dev
+        # `--locked`: resolve, assert the committed uv.lock still answers pyproject.toml, and
+        # install from it without rewriting it. `--frozen`, which this step used, skips the
+        # assertion and installs whatever the lock happens to hold - measured 2026-11-27 with the
+        # image's pinned uv (0.13.4), a manifest `version` bump with uv.lock untouched passes
+        # `--frozen` at exit 0 and fails `--locked` at exit 1. The app-dependency guard compares
+        # the pins the manifest DECLARES, which does not cover markers, the `environments` list or
+        # anything the resolver adds, so this flag is the only check on the rest of the graph.
+        # The lock resolves for linux alone ([tool.uv] `environments`), which is why this job is
+        # ubuntu-latest. `--extra dev` adds the lint and type-stub pins, which the runtime image
+        # deliberately leaves behind.
+        run: uv sync --locked --extra dev
 
       # Run from the repo root: the guards resolve the repo through their own `sys.path` inserts,
       # one shells out to `git ls-files` (present on the runner), and none reads a `.env` file -

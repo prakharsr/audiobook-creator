@@ -1,9 +1,10 @@
 """
 Offline guard for the shipped app environment and the serving install: the lock, its export, the
 image that installs them, and the pairing an operator installs beside the image. No GPU, no LLM
-call, no network, no installer - it reads the six tracked files the build and the serving install
-are made of (pyproject.toml, uv.lock, requirements.txt, Dockerfile, scripts/serve_qwen3_tts.py,
-README.md), walks every other tracked `.py` for the import check, and asserts they still describe
+call, no network, no installer - it reads the seven tracked files the build, the serving install
+and the job that runs this guard are made of (pyproject.toml, uv.lock, requirements.txt,
+Dockerfile, scripts/serve_qwen3_tts.py, README.md, .github/workflows/guards.yml), walks every
+other tracked `.py` for the import check, and asserts they still describe
 the same environment and the same code.
 
 Run from the repo root:  .venv/bin/python tests/test_app_dependency_lock.py
@@ -64,6 +65,17 @@ Cases:
      provider module deleted outright (its consumers then read as third-party), and a bare sibling
      name in a module that is only ever imported - nothing under `utils/` puts itself on
      `sys.path`, so a bare `from llm_settings import X` written there could never resolve.
+  8. The job that runs the guards checks    - the workflow that builds the environment from the
+     committed lock has to assert that lock still answers the manifest (`--locked` on its
+     `uv sync` step, or a `uv lock --check` step), because `--frozen` installs whatever the lock
+     says without asking: measured 2026-11-27 on a HEAD checkout with the image's pinned uv
+     (0.13.4), a manifest `version` bump with `uv.lock` untouched passes `uv sync --frozen
+     --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
+     manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
+     `environments`, whatever the resolver adds). The job also has to name every tracked guard
+     under `tests/`: these are standalone scripts, a bare `pytest` collects zero cases from them,
+     and nothing else invokes them, so a guard added without a step is verification nobody runs
+     (`docs/decisions.md`, decision 7).
 """
 
 from __future__ import annotations
@@ -85,6 +97,10 @@ REQUIREMENTS = REPO_ROOT / "requirements.txt"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 README = REPO_ROOT / "README.md"
+# The job that runs the six guards. It is checked here because the guards are the repo's only
+# verification and a `pytest` run collects zero cases from them, so a step nobody wired, or an
+# install step that trusts a lock nobody asserted on, is invisible until a render breaks.
+GUARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "guards.yml"
 
 DEV_EXTRA = "dev"
 SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
@@ -996,6 +1012,102 @@ def case_repo_imports_resolve() -> None:
         raise AssertionError("; ".join(problems))
 
 
+def _workflow_run_commands(text: str) -> list[str]:
+    """Every command a workflow runs, in file order, with a block scalar (`run: |`) folded to
+    one line so a flag is still visible in the command it belongs to."""
+    commands: list[str] = []
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        step = re.match(r"^\s*(?:-\s+)?run:\s*(.*)$", line)
+        if step:
+            scalar = step.group(1).strip()
+            indent = len(line) - len(line.lstrip())
+            if scalar[:1] in "|>":
+                index += 1
+                body: list[str] = []
+                while index < len(lines):
+                    following = lines[index]
+                    if following.strip() and (len(following) - len(following.lstrip())) <= indent:
+                        break
+                    body.append(following.strip())
+                    index += 1
+                commands.append(" ".join(part for part in body if part))
+                continue
+            commands.append(scalar.strip("'\""))
+        index += 1
+    return commands
+
+
+def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
+    # Both halves were measured, not assumed, on 2026-11-27 in a throwaway `git archive HEAD`
+    # checkout driven by the image's pinned resolver (`uv run --with uv==0.13.4`): on the tree as
+    # committed, `uv sync --locked --extra dev` exits 0; bump the manifest's `version` and leave
+    # uv.lock alone and `uv sync --frozen --extra dev` still exits 0 and installs, while the same
+    # command with `--locked` exits 1 with "The lockfile at `uv.lock` needs to be updated".
+    # `--frozen` reads the lock and never asks whether it still answers the manifest, so the
+    # environment the guards ran against is one nothing chose. Case 5 compares the pins the
+    # manifest DECLARES against the lock, which is most of the graph but not the markers, the
+    # `environments` list or anything the resolver adds - the freshness assertion is what covers
+    # the rest, and it costs one flag.
+    synthetic = (
+        "jobs:\n  g:\n    steps:\n      - name: build\n        run: uv sync --frozen --extra dev\n"
+        "      - name: guard\n        run: |\n          .venv/bin/python tests/x.py\n"
+        "          echo done\n")
+    folded = _workflow_run_commands(synthetic)
+    if folded != ["uv sync --frozen --extra dev",
+                  ".venv/bin/python tests/x.py echo done"]:
+        raise AssertionError(
+            f"the workflow reader mis-reads the steps it is checking: {folded}. A `- name:` step's "
+            f"`run:` scalar and a block scalar (`run: |`) both have to come out as one command, or "
+            f"a flag sitting in a multi-line step reads as absent and a passing job is a fiction")
+    if not GUARDS_WORKFLOW.exists():
+        raise AssertionError(
+            f"{GUARDS_WORKFLOW.relative_to(REPO_ROOT)} is missing, so nothing runs the guards: "
+            f"the files under tests/ are standalone scripts and a bare `pytest` collects zero "
+            f"cases from them (measured 2026-11-27: `collected 0 items`, exit 5)")
+    commands = _workflow_run_commands(GUARDS_WORKFLOW.read_text(encoding="utf-8"))
+    if not commands:
+        raise AssertionError(
+            f"{GUARDS_WORKFLOW.relative_to(REPO_ROOT)} runs no command, so the job is a no-op")
+    syncs = [c for c in commands if re.search(r"\buv\s+sync\b", c)]
+    if len(syncs) != 1:
+        raise AssertionError(
+            f"expected exactly one `uv sync` step to build the environment from the lock, found "
+            f"{len(syncs)}: {syncs}")
+    checks_lock = bool(re.search(r"--locked\b", syncs[0])) or any(
+        re.search(r"\buv\s+lock\s+--check\b", c) for c in commands)
+    if not checks_lock:
+        raise AssertionError(
+            f"the job builds from the committed lock without asserting the lock is current: "
+            f"`{syncs[0]}`. `--frozen` installs whatever the lock says even after the manifest "
+            f"moves past it (measured: a manifest `version` bump with uv.lock untouched passes "
+            f"`--frozen` at exit 0 and fails `--locked` at exit 1), so the set the guards ran "
+            f"against is one nothing chose; add `--locked` to that step, or a `uv lock --check` "
+            f"step before it")
+    git = shutil.which("git")
+    if git is None:
+        raise AssertionError("git is not on PATH, so the tracked guard list cannot be read")
+    listing = subprocess.run([git, "ls-files", "-z", "--", "tests"], cwd=REPO_ROOT,
+                             capture_output=True, text=True)
+    if listing.returncode != 0:
+        raise AssertionError(
+            f"`git ls-files -- tests` failed ({listing.returncode}): {listing.stderr.strip()[:400]}")
+    guards = sorted(p for p in listing.stdout.split("\0") if p.endswith(".py"))
+    if len(guards) < 2:
+        raise AssertionError(
+            f"only {len(guards)} tracked guard(s) under tests/ ({guards}); the repo's verification "
+            f"is these scripts, so a listing this short means the check has nothing to verify")
+    unwired = [g for g in guards if not any(g in c for c in commands)]
+    if unwired:
+        raise AssertionError(
+            f"{len(unwired)} tracked guard(s) the job never runs: {unwired}. Each is a standalone "
+            f"script with its own tally and a filename `pytest` collects nothing from, so an "
+            f"unwired guard is verification nobody runs - give each its own step "
+            f"(`docs/decisions.md`, decision 7)")
+
+
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
@@ -1004,6 +1116,8 @@ CASES = [
     ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
     ("the serving pairing has one home and the README copy matches it", case_serving_pairing_has_one_home),
     ("every import of a repo module names something that module binds", case_repo_imports_resolve),
+    ("the job that runs the guards builds from the lock and asserts the lock is current",
+     case_ci_builds_from_the_lock_and_asserts_it_is_current),
 ]
 
 
