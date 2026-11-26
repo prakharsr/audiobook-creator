@@ -37,6 +37,7 @@ from utils.llm_settings import (
     LLM_MIN_P,
     LLM_REPETITION_PENALTY,
     MAX_RETRIES,
+    AUDIO_QUALITY_MAX_RETRIES,
     BASE_DELAY,
     MAX_DELAY,
     LLM_TIMEOUT,
@@ -361,7 +362,6 @@ async def generate_audio_qwen3tts_with_retry(
         validate_wav_audio,
         save_failed_audio_debug,
         save_passed_audio_debug,
-        AUDIO_QUALITY_MAX_RETRIES,
         qwen3_tts_token_budget,
     )
 
@@ -505,7 +505,6 @@ async def generate_audio_qwen3tts_clone_with_retry(
         validate_wav_audio,
         save_failed_audio_debug,
         save_passed_audio_debug,
-        AUDIO_QUALITY_MAX_RETRIES,
         qwen3_tts_token_budget,
     )
 

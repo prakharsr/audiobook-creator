@@ -3,7 +3,8 @@ Offline guard for the shipped app environment and the serving install: the lock,
 image that installs them, and the pairing an operator installs beside the image. No GPU, no LLM
 call, no network, no installer - it reads the six tracked files the build and the serving install
 are made of (pyproject.toml, uv.lock, requirements.txt, Dockerfile, scripts/serve_qwen3_tts.py,
-README.md) and asserts they still describe the same environment.
+README.md), walks every other tracked `.py` for the import check, and asserts they still describe
+the same environment and the same code.
 
 Run from the repo root:  .venv/bin/python tests/test_app_dependency_lock.py
 
@@ -50,6 +51,13 @@ Cases:
      block, which is what an operator copies, has to name exactly those pins. This pairing cannot
      go into the lock (case 2), so a copy nothing compares is the only way it can rot - and it
      had: the README and the wrapper's error text both still said 0.28.0 after the profiles moved.
+  7. Every repo import resolves           - each name one tracked .py imports from another tracked
+     .py is something the target binds at module level. A dead-import deletion is where this bites:
+     a module that only passes a name through is unused IN ITS OWN FILE, so a formatter removes it
+     and every reader of the pass-through breaks - and if that reader imports inside a function
+     body, nothing at import time, `import app` or byte-compile notices (measured 2026-11-27: the
+     lint sweep did exactly that to `AUDIO_QUALITY_MAX_RETRIES` and both Qwen3-TTS render paths
+     raised the first time audio was asked for).
 """
 
 from __future__ import annotations
@@ -748,6 +756,175 @@ def case_serving_pairing_has_one_home() -> None:
         raise AssertionError("; ".join(problems))
 
 
+def _flat_target_names(target, into: set[str]) -> None:
+    """Names bound by an assignment or loop target, tuples and lists unpacked."""
+    stack = [target]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Name):
+            into.add(node.id)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            stack.extend(node.elts)
+
+
+def _module_level_bindings(source: str) -> set[str] | None:
+    """The names importing this module gains - module level only, or None if it does not parse.
+
+    Only module level counts, because only module level is importable: a name created inside a
+    function body is invisible to `from <module> import <name>`, which is the difference this
+    check exists to see. A name created by a top-level if / try / while / for / with block DOES
+    count, because that block runs when the module is first imported - so function and class
+    bodies are not descended into, and the other compound statements are.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    names: set[str] = set()
+
+    def walk(stmts) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Import):
+                names.update(a.asname or a.name.split(".")[0] for a in stmt.names)
+            elif isinstance(stmt, ast.ImportFrom):
+                names.update(a.asname or a.name for a in stmt.names)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(stmt.name)
+            elif isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    _flat_target_names(target, names)
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                names.add(stmt.target.id)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                _flat_target_names(stmt.target, names)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    if item.optional_vars is not None:
+                        _flat_target_names(item.optional_vars, names)
+            elif isinstance(stmt, (ast.If, ast.Try, ast.While)):
+                walk(getattr(stmt, "body", []))
+                walk(getattr(stmt, "orelse", []))
+                walk(getattr(stmt, "finalbody", []))
+                for handler in getattr(stmt, "handlers", []):
+                    walk(handler.body)
+
+    walk(tree.body)
+    return names
+
+
+def _tracked_python_sources() -> dict[str, tuple[str, str]]:
+    """module name -> (repo-relative path, source) for every .py this repo tracks.
+
+    Tracked, not every .py under the root: the working tree carries untracked macOS AppleDouble
+    `._*.py` sidecars and at least one of them does not parse, so a filesystem walk would redden
+    this guard over a file git has never seen - the same fact that scopes any compileall or lint
+    pass (re-read 2026-11-27). git answers the question, because the set that matters is the set
+    the release ships and not the set one machine happens to hold.
+    """
+    git = shutil.which("git")
+    if git is None:
+        raise AssertionError(
+            "git is not on PATH, so the tracked .py set cannot be listed and the import graph "
+            "would be checked against nothing"
+        )
+    proc = subprocess.run([git, "ls-files", "-z", "--", "*.py"], cwd=REPO_ROOT,
+                          capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"`git ls-files '*.py'` failed ({proc.returncode}): {proc.stderr.strip()[:400]}"
+        )
+    sources: dict[str, tuple[str, str]] = {}
+    for rel in proc.stdout.split("\0"):
+        if not rel:
+            continue
+        try:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise AssertionError(f"tracked file {rel} cannot be read: {exc}") from exc
+        sources[rel[:-3].replace("/", ".")] = (rel, text)
+    if not sources:
+        raise AssertionError("git tracked no .py file at all, so the import graph checked nothing")
+    return sources
+
+
+def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str]:
+    """Every `from <repo module> import <name>` where that module never binds <name> at module level."""
+    bindings: dict[str, set[str]] = {}
+    problems: list[str] = []
+    for mod, (rel, text) in sources.items():
+        parsed = _module_level_bindings(text)
+        if parsed is None:
+            problems.append(f"{rel} does not parse, so the names it imports cannot be checked")
+            parsed = set()
+        bindings[mod] = parsed
+    # The repo has no __init__.py anywhere, so a package here is a bare directory and the only
+    # names `from <package> import <x>` can legitimately name are its submodules.
+    package_children: dict[str, set[str]] = {}
+    for mod in sources:
+        parts = mod.split(".")
+        for i in range(1, len(parts)):
+            package_children.setdefault(".".join(parts[:i]), set()).add(parts[i])
+    for mod, (rel, text) in sorted(sources.items()):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue  # already reported above
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
+                continue
+            allowed = bindings.get(node.module)
+            if allowed is None:
+                allowed = package_children.get(node.module)
+                if allowed is None:
+                    continue  # a stdlib or site-packages module: this guard reads the repo, not the venv
+            for alias in node.names:
+                if alias.name == "*" or alias.name in allowed:
+                    continue
+                problems.append(
+                    f"{rel}:{node.lineno}: `from {node.module} import {alias.name}` - "
+                    f"{node.module} binds no {alias.name} at module level, so that import raises "
+                    f"ImportError every time the line runs"
+                )
+    return problems
+
+
+def case_repo_imports_resolve() -> None:
+    sources = _tracked_python_sources()
+    provider = ("CONST = 3\n"
+                "def helper(): pass\n"
+                "if True:\n"
+                "    import os\n"
+                "def outer():\n"
+                "    only_inside = 1\n")
+    cases = (
+        ("an import of a module-level constant, def and top-level-if binding",
+         {"pkg.mod": provider, "pkg.user": "from pkg.mod import CONST, helper, os\n"}, 0),
+        ("an import of a name bound only inside a function body",
+         {"pkg.mod": provider, "pkg.user": "from pkg.mod import only_inside\n"}, 1),
+        ("an import of a name the target never mentions",
+         {"pkg.mod": provider, "pkg.user": "from pkg.mod import never_bound\n"}, 1),
+        ("an import from a package directory, which names a submodule",
+         {"pkg.mod": provider, "pkg.user": "from pkg import mod\n"}, 0),
+        ("an import from a module outside the repo, which this guard does not read",
+         {"pkg.user": "from httpx import AsyncClient\n"}, 0),
+        ("a consumer that does not parse, reported once rather than skipped",
+         {"pkg.user": "from pkg.mod import (\n"}, 1),
+    )
+    for label, synthetic, expected in cases:
+        with_paths = {mod: (mod.replace(".", "/") + ".py", text)
+                      for mod, text in synthetic.items()}
+        got = _import_resolution_problems(with_paths)
+        if len(got) != expected:
+            raise AssertionError(
+                f"the import check read {label} as {got}; it has to report exactly {expected} "
+                f"problem(s) - a pass-through name, a function-local name and a missing name are "
+                f"each one problem, a submodule import and a third-party import are none, and an "
+                f"unparseable file has to be reported rather than skipped")
+    problems = _import_resolution_problems(sources)
+    if problems:
+        raise AssertionError("; ".join(problems))
+
+
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
@@ -755,6 +932,7 @@ CASES = [
     ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
     ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
     ("the serving pairing has one home and the README copy matches it", case_serving_pairing_has_one_home),
+    ("every import of a repo module names something that module binds", case_repo_imports_resolve),
 ]
 
 
