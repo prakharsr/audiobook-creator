@@ -53,6 +53,7 @@ import shutil
 import tempfile
 import subprocess
 import tomllib
+from packaging.version import InvalidVersion, Version
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +78,11 @@ TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt")
 # (GHSA-pjjw-68hj-v9mw, fixed 0.11.6). The Windows-only wheel-extraction traversal
 # (GHSA-2cv4-cqwr-gwf7) is cleared by the same floor and cannot run on this linux image.
 MIN_IMAGE_UV_VERSION = (0, 13, 4)
+# The same floor as a PEP 440 version, because the comparison has to be the installer's: a
+# prerelease sorts BEFORE the release it precedes, so `uv==0.13.4rc1` predates the patch this
+# floor names even though its digits are the floor's, while `uv==0.14.0rc1` clears it. packaging
+# is a declared runtime dependency (pyproject), so the guard reads versions the way uv does.
+MIN_IMAGE_UV_PEP440 = Version(".".join(map(str, MIN_IMAGE_UV_VERSION)))
 # The two ways the uv layer can fail, named once so the controls below can assert on them
 # without retyping them - the guard and its control carried copies and had already drifted.
 NO_UV_INSTALL_PROBLEM = "no RUN line installs uv, so the pinned lock is installed by nothing"
@@ -310,9 +316,19 @@ _PIP_INSTALL_RE = re.compile(r"\b(?:pip[0-9.]*|python[0-9.]*\s+-\s?m\s+pip)\s+in
 # a `/uv/` path segment in an index URL do not.
 _UV_POSITION = r"""(?:^|(?<=\s)|(?<=["']))uv(?=[\s"'=<>!~;]|$)"""
 _UV_TARGET_RE = re.compile(_UV_POSITION)
-# `uv==X[.Y[.Z]][suffix]` - the numeric part only, so a prerelease or a two-part pin of a
-# newer release still reads as the newer release rather than as unpinned.
-_UV_PIN_RE = re.compile(_UV_POSITION + r"""\s*==\s*(\d+(?:\.\d+)*)""")
+# `uv==<version>` - the whole version token up to a delimiter, so a prerelease, a post release or
+# a two-part pin of a newer release each read as themselves and not as unpinned.
+_UV_PIN_RE = re.compile(_UV_POSITION + r"""==\s*(\d[^\s"',;]*)""")
+
+
+def _uv_pin_state(text: str) -> str:
+    """`below`, `ok` or `unreadable` for one pinned uv version against the advisory floor. A pin
+    that does not parse as a version cannot be shown to meet the floor, so it is reported rather
+    than passed: the failure this case exists for is a below-floor uv sitting in the image."""
+    try:
+        return "below" if Version(text) < MIN_IMAGE_UV_PEP440 else "ok"
+    except InvalidVersion:
+        return "unreadable"
 
 
 def _uv_install_of(run_body: str) -> tuple[bool, list[str]]:
@@ -344,12 +360,17 @@ def _build_toolchain_problems(dockerfile: str) -> list[str]:
         return [NO_UV_INSTALL_PROBLEM]
     if any(not pins for pins in installs):
         return [UV_UNPINNED_PROBLEM]
-    behind = sorted({text for pins in installs for text in pins
-                     if tuple(int(part) for part in text.split(".")) < MIN_IMAGE_UV_VERSION})
-    if behind:
+    states = {text: _uv_pin_state(text) for pins in installs for text in pins}
+    behind = sorted(text for text, state in states.items() if state == "below")
+    unreadable = sorted(text for text, state in states.items() if state == "unreadable")
+    if behind or unreadable:
+        floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
+        read = f"pins {behind}, below {floor}" if behind else ""
+        if unreadable:
+            read += (f"; pins {unreadable}, which does not parse as a version so it cannot be "
+                     f"shown to meet {floor}").lstrip("; ")
         return [
-            f"`pip install uv` pins {behind}, below "
-            f"{'.'.join(map(str, MIN_IMAGE_UV_VERSION))}: uv checks TLS against its own "
+            f"`pip install uv` {read}: uv checks TLS against its own "
             f"vendored root-certs bundle rather than certifi, so that uv still trusts the "
             f"compromised emSign ECC Root CA - G3 (GHSA-hq85-5cpj-mr62, CRITICAL) while it "
             f"downloads the wheels this image runs on - the certifi bump inside the locked "
@@ -453,7 +474,8 @@ def case_image_pins_its_python_patch() -> None:
     # option between `install` and the package, and a backslash continuation put a below-floor
     # uv in the image with this case green, while `uv==0.14` and `uv==0.14.0rc1` - both above
     # the floor - were read as unpinned. "behind" = exactly one problem naming the floor,
-    # "unpinned" = the no-exact-pin problem, "missing" = nothing in the image installs uv.
+    # "unpinned" = the no-exact-pin problem, "missing" = nothing in the image installs uv, and
+    # "unreadable" = exactly one problem saying the pin is not a version it can order.
     floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
     base = "FROM python:3.12.16-slim\n"
     uv_installs = (
@@ -468,6 +490,13 @@ def case_image_pins_its_python_patch() -> None:
         (f"RUN pip install \"uv=={floor}\" --no-cache-dir\n", "clean"),
         ("RUN pip install uv==0.14\n", "clean"),
         ("RUN pip install uv==0.14.0rc1\n", "clean"),
+        # A prerelease sorts BEFORE the release it precedes, so `uv==0.13.4rc1` does not contain
+        # the fix the floor names even though its digits are the floor's: the floor has to be
+        # compared as a version, not as the digits before the first suffix.
+        ("RUN pip install uv==0.13.4rc1\n", "behind"),
+        ("RUN pip install uv==0.13.4.dev1\n", "behind"),
+        ("RUN pip install uv==0.13.4.post1\n", "clean"),
+        ("RUN pip install uv==0.13..4\n", "unreadable"),
         ("RUN pip install uv==0.14.0 --no-cache-dir  # newer than the advisory floor\n", "clean"),
         ("RUN pip install -r requirements.txt  # the closure came from uv.lock\n", "missing"),
         # The live image runs uv as the installer on the closure line: uv there is the tool,
@@ -483,6 +512,8 @@ def case_image_pins_its_python_patch() -> None:
             wrong = len(got) != 1 or "below" not in got[0]
         elif expected == "unpinned":
             wrong = got != [UV_UNPINNED_PROBLEM]
+        elif expected == "unreadable":
+            wrong = len(got) != 1 or "cannot be shown to meet" not in got[0]
         else:
             wrong = got != [NO_UV_INSTALL_PROBLEM]
         if wrong:
@@ -491,8 +522,8 @@ def case_image_pins_its_python_patch() -> None:
                 f"installs, not by one spelling of the instruction: expected {expected} "
                 f"(uv 0.8.11 predates {'.'.join(map(str, MIN_IMAGE_UV_VERSION))} and must be "
                 f"reported - GHSA-hq85-5cpj-mr62, its vendored root store still trusts the "
-                f"compromised emSign intermediates - while any pin at or above the floor, and "
-                f"any release form of one, must pass)")
+                f"compromised emSign intermediates - while any pin above the floor must pass in "
+                f"any release form, and a prerelease of the floor itself must not)")
     problems = _image_install_problems(dockerfile) + _build_toolchain_problems(dockerfile)
     if problems:
         raise AssertionError(
