@@ -76,6 +76,11 @@ TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt")
 # (GHSA-pjjw-68hj-v9mw, fixed 0.11.6). The Windows-only wheel-extraction traversal
 # (GHSA-2cv4-cqwr-gwf7) is cleared by the same floor and cannot run on this linux image.
 MIN_IMAGE_UV_VERSION = (0, 13, 4)
+# The two ways the uv layer can fail, named once so the controls below can assert on them
+# without retyping them - the guard and its control carried copies and had already drifted.
+NO_UV_INSTALL_PROBLEM = "no RUN line installs uv, so the pinned lock is installed by nothing"
+UV_UNPINNED_PROBLEM = ("`pip install uv` is unpinned: the image's uv moves whenever the base "
+                       "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt")
 
 
 def _normalized(name: str) -> str:
@@ -261,33 +266,84 @@ def case_serving_stack_stays_out_of_the_app_env() -> None:
         )
 
 
+def _dockerfile_run_bodies(dockerfile: str) -> list[str]:
+    """Every RUN instruction as the shell runs it: backslash continuations folded into one
+    line, the trailing shell comment dropped, and instruction comments skipped. The toolchain
+    check needs all three - uv can be installed on a folded line, and a `# ... uv.lock` tail
+    is not an install target."""
+    joined: list[str] = []
+    pending: list[str] = []
+    for raw in dockerfile.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.endswith("\\"):
+            pending.append(line[:-1].strip())
+            continue
+        pending.append(line)
+        joined.append(" ".join(pending))
+        pending = []
+    if pending:
+        joined.append(" ".join(pending))
+    return [re.sub(r"\s+#.*$", "", line).strip() for line in joined
+            if re.match(r"^RUN\b", line)]
+
+
+# Any pip spelling that runs an install: bare `pip`, `pip3`, or `-m pip` behind a python.
+_PIP_INSTALL_RE = re.compile(r"\b(?:pip[0-9.]*|python[0-9.]*\s+-\s?m\s+pip)\s+install\b")
+# The `uv` package sitting in a requirement position: opened by whitespace, the start of the
+# requirement text, or a shell quote (this repo quotes its requirement specs - see the serve
+# wrapper's own install hint), then closed by a specifier or a delimiter. So `uv` and
+# `"uv==0.13.4"` count, while `uvicorn`, `uv.lock`, the `x86_64-unknown-linux-gnu` wheel tag and
+# a `/uv/` path segment in an index URL do not.
+_UV_POSITION = r"""(?:^|(?<=\s)|(?<=["']))uv(?=[\s"'=<>!~;]|$)"""
+_UV_TARGET_RE = re.compile(_UV_POSITION)
+# `uv==X[.Y[.Z]][suffix]` - the numeric part only, so a prerelease or a two-part pin of a
+# newer release still reads as the newer release rather than as unpinned.
+_UV_PIN_RE = re.compile(_UV_POSITION + r"""\s*==\s*(\d+(?:\.\d+)*)""")
+
+
+def _uv_install_of(run_body: str) -> tuple[bool, list[str]]:
+    """Whether this RUN instruction installs the uv package, and every version it pins it to.
+    The package is looked for only after an `install` keyword: the live image's
+    `RUN uv pip install --system --no-cache-dir --no-deps -r requirements.txt` runs uv as the
+    installer and installs something else, so a token search over the whole line reads that
+    line as an unpinned uv install."""
+    for match in _PIP_INSTALL_RE.finditer(run_body):
+        tail = run_body[match.end():]
+        if _UV_TARGET_RE.search(tail):
+            return True, _UV_PIN_RE.findall(tail)
+    return False, []
+
+
 def _build_toolchain_problems(dockerfile: str) -> list[str]:
     """The image is reproducible only if the tools that build it are pinned too: an unpinned
     `pip install uv` takes whatever is newest the day the image is rebuilt, and uv is the
-    package that reads the lock and wrote the export the image installs."""
-    problems: list[str] = []
-    uv_lines = [line for line in dockerfile.splitlines()
-                if re.match(r"^RUN\b", line) and re.search(r"\bpip install\b[^\n]*\buv\b", line)]
-    if not uv_lines:
-        problems.append("no RUN line installs uv, so the pinned lock is installed by nothing")
-    elif not any(re.search(r"\buv==\d+\.\d+\.\d+\b", line) for line in uv_lines):
-        problems.append("`pip install uv` is unpinned: the image's uv moves whenever the base "
-                        "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt")
-    else:
-        pinned = [tuple(int(part) for part in match.groups()) for line in uv_lines
-                  if (match := re.search(r"\buv==(\d+)\.(\d+)\.(\d+)\b", line))]
-        behind = [".".join(map(str, version)) for version in pinned
-                  if version < MIN_IMAGE_UV_VERSION]
-        if behind:
-            problems.append(
-                f"`pip install uv` pins {behind}, below "
-                f"{'.'.join(map(str, MIN_IMAGE_UV_VERSION))}: uv checks TLS against its own "
-                f"vendored root-certs bundle rather than certifi, so that uv still trusts the "
-                f"compromised emSign ECC Root CA - G3 (GHSA-hq85-5cpj-mr62, CRITICAL) while it "
-                f"downloads the wheels this image runs on - the certifi bump inside the locked "
-                f"set does not reach it - and the same floor clears the entry-point file-write "
-                f"(0.11.15) and RECORD-traversal (0.11.6) advisories")
-    return problems
+    package that reads the lock and wrote the export the image installs. The uv layer is
+    identified by what it installs - the `uv` package in a requirement position, via any pip
+    spelling, on a folded RUN line - never by one spelling of the instruction. Matching the
+    literal text `pip install` ahead of a bare `uv` on a single physical line let
+    `pip3 install uv==0.8.11`, an option between `install` and the package, and a folded
+    continuation each put a below-floor uv in the image with every case here green, while a
+    legal pin above the floor (`uv==0.14`, `uv==0.14.0rc1`) was reported as unpinned."""
+    installs = [pins for body in _dockerfile_run_bodies(dockerfile)
+                for is_uv, pins in [_uv_install_of(body)] if is_uv]
+    if not installs:
+        return [NO_UV_INSTALL_PROBLEM]
+    if any(not pins for pins in installs):
+        return [UV_UNPINNED_PROBLEM]
+    behind = sorted({text for pins in installs for text in pins
+                     if tuple(int(part) for part in text.split(".")) < MIN_IMAGE_UV_VERSION})
+    if behind:
+        return [
+            f"`pip install uv` pins {behind}, below "
+            f"{'.'.join(map(str, MIN_IMAGE_UV_VERSION))}: uv checks TLS against its own "
+            f"vendored root-certs bundle rather than certifi, so that uv still trusts the "
+            f"compromised emSign ECC Root CA - G3 (GHSA-hq85-5cpj-mr62, CRITICAL) while it "
+            f"downloads the wheels this image runs on - the certifi bump inside the locked "
+            f"set does not reach it - and the same floor clears the entry-point file-write "
+            f"(0.11.15) and RECORD-traversal (0.11.6) advisories"]
+    return []
 
 
 def _image_install_problems(dockerfile: str) -> list[str]:
@@ -355,29 +411,52 @@ def case_image_pins_its_python_patch() -> None:
             f"an image that neither copies nor installs the closure must be reported twice, got "
             f"{stripped}: the install check has stopped looking"
         )
-    unpinned = _build_toolchain_problems("FROM python:3.12.16-slim\nRUN pip install uv\n")
-    if unpinned != ["`pip install uv` is unpinned: the image's uv moves whenever the base "
-                    "layer is rebuilt, and uv is what reads the lock and wrote requirements.txt"]:
-        raise AssertionError(
-            f"`RUN pip install uv` without a version must be reported, got {unpinned}: the "
-            f"toolchain check has stopped looking"
-        )
-    # The advisory floor has to bite on the pinned form, or the image can sit on a uv that
-    # trusts a compromised root while every case here stays green.
+    # The advisory floor has to bite on every spelling of the install, and a legal pin has to
+    # read as legal on every spelling too. The uv layer was previously found by matching the
+    # literal text `pip install` before a bare `uv` on one physical line, which let `pip3`, an
+    # option between `install` and the package, and a backslash continuation put a below-floor
+    # uv in the image with this case green, while `uv==0.14` and `uv==0.14.0rc1` - both above
+    # the floor - were read as unpinned. "behind" = exactly one problem naming the floor,
+    # "unpinned" = the no-exact-pin problem, "missing" = nothing in the image installs uv.
     floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
-    behind = _build_toolchain_problems("FROM python:3.12.16-slim\nRUN pip install uv==0.8.11\n")
-    if len(behind) != 1:
-        raise AssertionError(
-            f"uv 0.8.11 predates {'/'.join(map(str, MIN_IMAGE_UV_VERSION))} and must be reported "
-            f"(GHSA-hq85-5cpj-mr62: its vendored root store still trusts the compromised emSign "
-            f"intermediates), got {behind}: the advisory floor has stopped looking"
-        )
-    at_floor = _build_toolchain_problems(f"FROM python:3.12.16-slim\nRUN pip install uv=={floor}\n")
-    if at_floor:
-        raise AssertionError(
-            f"uv {floor} clears every advisory the floor names and must pass, got {at_floor}: "
-            f"the floor is being read as something other than a floor"
-        )
+    base = "FROM python:3.12.16-slim\n"
+    uv_installs = (
+        ("RUN pip install uv==0.8.11\n", "behind"),
+        ("RUN pip3 install uv==0.8.11\n", "behind"),
+        ("RUN pip install --upgrade uv==0.8.11\n", "behind"),
+        ("RUN pip install \\\n    uv==0.8.11 \\\n    --no-cache-dir\n", "behind"),
+        ("RUN .venv/bin/python -m pip install uv==0.8.11\n", "behind"),
+        ("RUN pip install uv\n", "unpinned"),
+        ("RUN pip install uv>=0.13\n", "unpinned"),
+        (f"RUN pip install uv=={floor}\n", "clean"),
+        (f"RUN pip install \"uv=={floor}\" --no-cache-dir\n", "clean"),
+        ("RUN pip install uv==0.14\n", "clean"),
+        ("RUN pip install uv==0.14.0rc1\n", "clean"),
+        ("RUN pip install uv==0.14.0 --no-cache-dir  # newer than the advisory floor\n", "clean"),
+        ("RUN pip install -r requirements.txt  # the closure came from uv.lock\n", "missing"),
+        # The live image runs uv as the installer on the closure line: uv there is the tool,
+        # not the package being pinned, and must not be read as an unpinned uv install.
+        (f"RUN pip install uv=={floor}\n"
+         "RUN uv pip install --system --no-cache-dir --no-deps -r requirements.txt\n", "clean"),
+    )
+    for line, expected in uv_installs:
+        got = _build_toolchain_problems(base + line)
+        if expected == "clean":
+            wrong = bool(got)
+        elif expected == "behind":
+            wrong = len(got) != 1 or "below" not in got[0]
+        elif expected == "unpinned":
+            wrong = got != [UV_UNPINNED_PROBLEM]
+        else:
+            wrong = got != [NO_UV_INSTALL_PROBLEM]
+        if wrong:
+            raise AssertionError(
+                f"`{line.strip()}` reads as {got}, but the uv layer has to be found by what it "
+                f"installs, not by one spelling of the instruction: expected {expected} "
+                f"(uv 0.8.11 predates {'.'.join(map(str, MIN_IMAGE_UV_VERSION))} and must be "
+                f"reported - GHSA-hq85-5cpj-mr62, its vendored root store still trusts the "
+                f"compromised emSign intermediates - while any pin at or above the floor, and "
+                f"any release form of one, must pass)")
     problems = _image_install_problems(dockerfile) + _build_toolchain_problems(dockerfile)
     if problems:
         raise AssertionError(
