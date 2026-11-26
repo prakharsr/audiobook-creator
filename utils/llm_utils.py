@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import traceback
-import os
 import json
 from dotenv import load_dotenv
 import random
@@ -32,7 +31,6 @@ from utils.llm_settings import (
     NO_THINK_MODE,
     LLM_SCHEMA_REASONING_FIELDS,
     LLM_REASONING_EFFORT,
-    LLM_REASONING_EFFORT_SPEAKER_MATCHING,
     LLM_TEMPERATURE,
     LLM_TOP_P,
     LLM_TOP_K,

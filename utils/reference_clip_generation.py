@@ -39,7 +39,6 @@ from utils.llm_settings import (
     QWEN3_TTS_MAX_NEW_TOKENS,
     MAX_INSTRUCTION_CHARS,
     REF_CLIP_CONCURRENCY,
-    MAX_REF_CLIP_DURATION_S,
     REF_CLIP_SILENCE_S,
     REF_CLIP_SPEECH_BUDGET_S,
     TTS_TIMEOUT,
@@ -218,7 +217,7 @@ async def generate_reference_clips(
     print("full_json", json.dumps(full_json, indent=4), "\n\n")
 
     print(f"\n{'='*80}")
-    print(f"REFERENCE CLIP GENERATION - DEBUG")
+    print("REFERENCE CLIP GENERATION - DEBUG")
     print(f"{'='*80}")
     print(f"  Loaded {character_map_path} - top-level keys: {list(full_json.keys())}")
 

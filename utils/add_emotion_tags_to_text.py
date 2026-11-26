@@ -16,11 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import json
-import os
 import asyncio
 import traceback
-from tqdm.asyncio import tqdm_asyncio # Use tqdm's async version for better updates
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
 from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
@@ -53,7 +50,7 @@ def get_tokenizer():
             # Provides good approximation for most modern LLMs
             _TOKENIZER = tiktoken.get_encoding("cl100k_base")
             print("✅ Initialized tiktoken (cl100k_base) for token counting")
-            print(f"📊 Token Configuration:")
+            print("📊 Token Configuration:")
             print(f"   Max Input Tokens per Chunk: {MAX_INPUT_TOKENS} tokens")
         except Exception as e:
             print(f"⚠️  Failed to initialize tokenizer: {e}")
@@ -203,19 +200,19 @@ def fix_orphaned_tags_and_punctuation(text, original_text):
                             fixed_lines[i-1] = fixed_prev_line
                             # Instead of removing line, restore original without tags
                             fixed_line = line_without_tags if line_without_tags else original_lines[i] if i < len(original_lines) else ""
-                            print(f"Moved tag to previous dialogue line, preserved current line")
+                            print("Moved tag to previous dialogue line, preserved current line")
                         else:
                             # If couldn't move to dialogue, remove tags but keep the line
                             fixed_line = line_without_tags if line_without_tags else original_lines[i] if i < len(original_lines) else ""
-                            print(f"Removed orphaned tag, preserved line content")
+                            print("Removed orphaned tag, preserved line content")
                     else:
                         # Remove tags but keep the line content to preserve line count
                         fixed_line = line_without_tags if line_without_tags else original_lines[i] if i < len(original_lines) else ""
-                        print(f"Removed orphaned tag, preserved line content")
+                        print("Removed orphaned tag, preserved line content")
                 else:
                     # Remove tags but keep the line content to preserve line count
                     fixed_line = line_without_tags if line_without_tags else original_lines[i] if i < len(original_lines) else ""
-                    print(f"Removed orphaned tag, preserved line content")
+                    print("Removed orphaned tag, preserved line content")
         
         # 2. Fix punctuation issues in dialogue with emotion tags
         if '"' in fixed_line and any(tag in fixed_line for tag in ['<laugh>', '<chuckle>', '<sigh>', '<cough>', '<sniffle>', '<groan>', '<yawn>', '<gasp>']):
@@ -376,7 +373,7 @@ def postprocess_emotion_tags(enhanced_text, original_text):
         original_content_only = remove_all_whitespace(original_text)
         
         if text_content_only != original_content_only:
-            reason = f"Text content was modified beyond adding tags."
+            reason = "Text content was modified beyond adding tags."
             print(f"Warning: {reason}. Reverting to original text.")
             return {
                 'text': original_text,
@@ -467,7 +464,7 @@ def postprocess_emotion_tags(enhanced_text, original_text):
         # 6. Try to fix orphaned emotion tags and punctuation issues
         fixed_text = fix_orphaned_tags_and_punctuation(cleaned_text, original_text)
         if fixed_text != cleaned_text:
-            print(f"Applied orphaned tag fixes")
+            print("Applied orphaned tag fixes")
             cleaned_text = fixed_text
         
         # 7. Verify line count is preserved after fixing orphaned tags
@@ -767,7 +764,7 @@ async def add_tags_to_text_chunks(text_to_process):
         try:
             with open("tag_added_lines_chunks.txt", "w") as f:
                 f.write(filtered_text)
-            yield f"No emotion tags needed. Output written to tag_added_lines_chunks.txt"
+            yield "No emotion tags needed. Output written to tag_added_lines_chunks.txt"
             yield f"Line count verification: Filtered={len(non_empty_lines)}, Enhanced={len(filtered_text.split('\n'))}"
         except IOError as e:
             yield f"Error writing output file: {e}"
@@ -891,7 +888,7 @@ async def add_tags_to_text_chunks(text_to_process):
     try:
         with open("tag_added_lines_chunks.txt", "w") as f:
             f.write(enhanced_text)
-        yield f"Emotion tags processing completed. Output written to tag_added_lines_chunks.txt"
+        yield "Emotion tags processing completed. Output written to tag_added_lines_chunks.txt"
         enhanced_text_split = enhanced_text.split('\n')
         yield f"Line count verification: Filtered={len(non_empty_lines)}, Enhanced={len(enhanced_text_split)}"
     except IOError as e:

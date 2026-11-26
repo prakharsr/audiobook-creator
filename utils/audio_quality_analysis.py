@@ -24,7 +24,6 @@ import os
 import re
 import wave
 from datetime import datetime
-from typing import Optional
 
 import numpy as np
 from scipy.signal import correlate, spectrogram
@@ -33,7 +32,6 @@ logger = logging.getLogger(__name__)
 
 from utils.llm_settings import (
     ENABLE_AUDIO_QUALITY_CHECK,
-    AUDIO_QUALITY_MAX_RETRIES,
     ENABLE_AUDIO_QUALITY_DEBUG,
     AUDIO_QUALITY_DEBUG_DIR,
 )

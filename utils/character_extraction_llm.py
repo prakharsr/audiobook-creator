@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import asyncio
 import re
 import os
 import time
@@ -370,7 +369,7 @@ def get_tokenizer():
             # Provides good approximation for most modern LLMs
             _TOKENIZER = tiktoken.get_encoding("cl100k_base")
             print("✅ Initialized tiktoken (cl100k_base) for token counting")
-            print(f"📊 Token Configuration:")
+            print("📊 Token Configuration:")
             print(f"   API Context Window: {MAX_CONTEXT_WINDOW} tokens")
         except Exception as e:
             print(f"⚠️  Failed to initialize tokenizer: {e}")
@@ -1350,7 +1349,7 @@ async def extract_character_info_from_batch(
             except Exception as e:
                 if is_context_overflow_error(e):
                     if attempt < max_retries - 1:
-                        print(f"⚠️  Context overflow detected (likely LLM repetition loop). Retrying...")
+                        print("⚠️  Context overflow detected (likely LLM repetition loop). Retrying...")
                         continue
                     else:
                         print(f"❌ Context overflow persisted after {max_retries} retries. Giving up.")
@@ -1386,11 +1385,11 @@ async def extract_character_info_from_batch(
             raise
         print(f"Error extracting character info: {e}")
         print(f"\n{'='*80}")
-        print(f"SYSTEM PROMPT:")
+        print("SYSTEM PROMPT:")
         print(f"{'='*80}")
         print(system_prompt)
         print(f"\n{'='*80}")
-        print(f"USER PROMPT:")
+        print("USER PROMPT:")
         print(f"{'='*80}")
         print(user_prompt)
         print(f"{'='*80}\n")
@@ -1487,7 +1486,7 @@ async def identify_speaker_for_dialogue_matching_only(
             except Exception as e:
                 if is_context_overflow_error(e):
                     if attempt < max_retries - 1:
-                        print(f"⚠️  Context overflow detected. Retrying...")
+                        print("⚠️  Context overflow detected. Retrying...")
                         continue
                     else:
                         print(f"❌ Context overflow persisted after {max_retries} retries.")
@@ -1588,7 +1587,7 @@ async def llm_identify_characters_and_output_to_jsonl(
     # safe (a grounded name occurs in the book -> second pass is a no-op).
     ground_character_names(character_map, text, fingerprint)
 
-    print(f"\n✅ PASS 1 Complete!")
+    print("\n✅ PASS 1 Complete!")
     print(f"⏱️  PASS 1 (Character Extraction) took {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
     print(f"📊 Extracted {len(character_map) - 1} characters (excluding narrator)")
 
@@ -1652,7 +1651,7 @@ async def llm_identify_characters_and_output_to_jsonl(
         line_map = update
     pass2_elapsed = time.perf_counter() - pass2_start
 
-    print(f"\n✅ PASS 2 Complete!")
+    print("\n✅ PASS 2 Complete!")
     print(f"⏱️  PASS 2 (Speaker Attribution) took {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
     print(f"📝 Attributed {sum(1 for item in line_map if item['speaker'] != 'narrator')} dialogue lines")
     
@@ -1674,12 +1673,12 @@ async def llm_identify_characters_and_output_to_jsonl(
     invalid_speakers = speakers_in_output - speakers_in_character_map
     
     if invalid_speakers:
-        print(f"❌ MISMATCH DETECTED!")
+        print("❌ MISMATCH DETECTED!")
         print(f"   Speakers in output NOT in character map: {sorted(invalid_speakers)}")
         print(f"   Count: {len(invalid_speakers)}")
         
         # Show sample occurrences
-        print(f"\n   Sample occurrences:")
+        print("\n   Sample occurrences:")
         for speaker in sorted(invalid_speakers)[:5]:  # Show first 5
             sample_lines = [item['line'][:60] + "..." if len(item['line']) > 60 else item['line'] 
                           for item in line_map if item['speaker'] == speaker][:2]
@@ -1687,24 +1686,24 @@ async def llm_identify_characters_and_output_to_jsonl(
             for line in sample_lines:
                 print(f"     • {line}")
     else:
-        print(f"✅ NO MISMATCHES FOUND!")
-        print(f"   All speakers in output exist in character map.")
+        print("✅ NO MISMATCHES FOUND!")
+        print("   All speakers in output exist in character map.")
 
     # The jsonl is built incrementally by the Pass 2 writer (one append per
     # item, fsynced every CHAR_ID_CHECKPOINT_FLUSH_EVERY), so no bulk write
     # is needed here - the file already holds every line.
 
-    print(f"\n📊 Statistics:")
+    print("\n📊 Statistics:")
     print(f"   - Speakers in character map: {len(speakers_in_character_map)}")
     print(f"   - Unique speakers in output: {len(speakers_in_output)}")
     print(f"   - Invalid speakers: {len(invalid_speakers)}")
     print(f"{'='*80}\n")
     
     print(f"\n{'='*80}")
-    print(f"✅ TWO-PASS PROCESSING COMPLETE!")
+    print("✅ TWO-PASS PROCESSING COMPLETE!")
     print(f"📊 Total characters: {len(found_characters)}")
     print(f"📝 Total items processed: {len(line_map)}")
-    print(f"⏱️  Timing summary:")
+    print("⏱️  Timing summary:")
     print(f"   - PASS 1 (Character Extraction): {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
     print(f"   - PASS 2 (Speaker Attribution): {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
     print(f"   - Total: {pass1_elapsed + pass2_elapsed:.2f}s ({(pass1_elapsed + pass2_elapsed)/60:.2f} min)")

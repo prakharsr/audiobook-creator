@@ -301,7 +301,7 @@ async def generate_voice_designs(
     jsonl_data = read_jsonl(jsonl_path)
 
     print(f"\n{'='*80}")
-    print(f"VOICE DESIGN GENERATION - DEBUG")
+    print("VOICE DESIGN GENERATION - DEBUG")
     print(f"{'='*80}")
     print(f"  Loaded {character_map_path} - top-level keys: {list(full_json.keys())}")
     print(f"  Loaded {jsonl_path} - {len(jsonl_data)} lines")
@@ -327,7 +327,7 @@ async def generate_voice_designs(
 
     yield f"Found {len(character_names)} characters. Collecting dialogue samples..."
 
-    print(f"\n  Character details:")
+    print("\n  Character details:")
     for name in sorted(character_names):
         info = character_map.get(name, {})
         sample_count = len(dialogue_samples.get(name, []))
@@ -451,7 +451,7 @@ async def generate_voice_designs(
     full_json["scores"] = character_map
     write_json_to_file(full_json, character_map_path)
 
-    print(f"\n  Final voice design summary:")
+    print("\n  Final voice design summary:")
     for name in sorted(character_names):
         info = character_map.get(name, {})
         instruction = info.get("voice_design_instruction", "NOT SET")

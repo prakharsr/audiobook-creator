@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import shutil
-from openai import OpenAI, AsyncOpenAI
+from openai import AsyncOpenAI
 from tqdm import tqdm
 import json
 import os
@@ -31,7 +31,7 @@ import httpx
 from pydub import AudioSegment
 from utils.run_shell_commands import check_if_ffmpeg_is_installed, check_if_calibre_is_installed
 from utils.file_utils import read_json, empty_directory
-from utils.audiobook_utils import merge_chapters_to_m4b, convert_audio_file_formats, add_silence_to_audio_file_by_reencoding_using_ffmpeg, merge_chapters_to_standard_audio_file, add_silence_to_audio_file_by_appending_pre_generated_silence, assemble_chapter_with_ffmpeg, add_silence_to_chapter_with_ffmpeg, get_ebook_metadata_with_cover, validate_file_path
+from utils.audiobook_utils import merge_chapters_to_m4b, convert_audio_file_formats, merge_chapters_to_standard_audio_file, assemble_chapter_with_ffmpeg, add_silence_to_chapter_with_ffmpeg, get_ebook_metadata_with_cover, validate_file_path
 from utils.check_if_audio_generator_api_is_up import check_if_audio_generator_api_is_up
 from utils.voice_mapping import get_narrator_and_dialogue_voices, get_voice_for_character_score, get_narrator_voice_for_character
 from utils.text_preprocessing import preprocess_text_for_tts
@@ -440,7 +440,7 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
     
     # Initial setup for chapters
     chapter_index = 1
-    current_chapter_audio = f"Introduction.wav"
+    current_chapter_audio = "Introduction.wav"
     chapter_files = []
 
     # First pass: Generate audio for each line independently
@@ -768,7 +768,7 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
 
     # Initial setup for chapters
     chapter_index = 1
-    current_chapter_audio = f"Introduction.wav"
+    current_chapter_audio = "Introduction.wav"
     chapter_files = []
 
     # First pass: Generate audio for each line independently
@@ -995,7 +995,7 @@ async def process_audiobook_generation(voice_option, narrator_gender, output_for
             async for line in generate_audio_with_multiple_voices(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
                 yield line
 
-        yield f"\n🎧 Audiobook is generated ! You can now download it in the Download section below. Click on the blue download link next to the file name."
+        yield "\n🎧 Audiobook is generated ! You can now download it in the Download section below. Click on the blue download link next to the file name."
         
     except ValueError as e:
         # Handle validation errors specifically
@@ -1073,10 +1073,10 @@ async def main():
             print("   • Ensure the book file contains extractable metadata and cover image")
             return
             
-        print(f"✅ **Book validation successful!**")
+        print("✅ **Book validation successful!**")
         print(f"   • Title: {metadata.get('Title', 'Unknown')}")
         print(f"   • Author: {metadata.get('Author(s)', 'Unknown')}")
-        print(f"   • Cover image: Successfully extracted")
+        print("   • Cover image: Successfully extracted")
         print()
 
         generate_m4b_audiobook_file = True

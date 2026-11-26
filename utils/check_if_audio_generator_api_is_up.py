@@ -109,7 +109,7 @@ async def _check_qwen3_tts_api(httpx_client):
 
     except Exception as e:
         traceback.print_exc()
-        return False, f"The Qwen3-TTS API is not working. Please check if the .env file is correctly set up and the vLLM-omni server is running. Error: " + str(e)
+        return False, "The Qwen3-TTS API is not working. Please check if the .env file is correctly set up and the vLLM-omni server is running. Error: " + str(e)
 
 
 def _load_narrator_ref_for_health_check():

@@ -16,12 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import subprocess
 import re
 import os
 import shutil
 import traceback
-import shlex
 import json
 from utils.run_shell_commands import run_shell_command_secure, validate_file_path_allowlist
 

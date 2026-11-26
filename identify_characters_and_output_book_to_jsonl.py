@@ -17,14 +17,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import re
-import os
 import time
-import json
-import random
 import asyncio
-import traceback
-from openai import OpenAI, AsyncOpenAI
-import warnings
+from openai import AsyncOpenAI
 from utils.llm_utils import check_if_llm_is_up
 from utils.character_extraction_llm import (
     clear_char_id_checkpoint,

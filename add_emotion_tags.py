@@ -18,7 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import asyncio
-from utils.add_emotion_tags_to_text import add_tags_to_text_chunks, process_emotion_tags_for_jsonl_data
+from utils.add_emotion_tags_to_text import process_emotion_tags_for_jsonl_data
 from utils.file_utils import read_jsonl
 from dotenv import load_dotenv
 
@@ -67,7 +67,7 @@ async def process_emotion_tags(characters_identified):
                         "speaker": "narrator"
                     })
 
-        yield f"🎭 Adding emotion tags to the book text..."
+        yield "🎭 Adding emotion tags to the book text..."
         yield "📖 Loaded book text for emotion enhancement"
         
         # Process the text with emotion tags

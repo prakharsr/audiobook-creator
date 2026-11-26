@@ -20,7 +20,7 @@ import requests
 import re
 from bs4 import BeautifulSoup
 import traceback
-from openai import OpenAI, AsyncOpenAI
+from openai import AsyncOpenAI
 
 from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
 from utils.llm_settings import LLM_TIMEOUT

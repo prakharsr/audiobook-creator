@@ -16,15 +16,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import re
 import shutil
 import sys
-import time
 import textract
 import traceback
-import shlex
 import os
-import subprocess
 from utils.run_shell_commands import check_if_calibre_is_installed, run_shell_command_secure, validate_file_path_allowlist
 
 def validate_book_path(book_path):
