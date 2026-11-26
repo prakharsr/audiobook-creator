@@ -210,8 +210,9 @@ dev = [
 # The repo is an application, not a distribution: uv must not try to build it.
 package = false
 # The shipped environment is the Docker image's linux env and nothing else, so the lock
-# resolves for linux only. Not a convenience: the image is python:3.12-slim and the app is
-# never installed on win32 or macos, and every extra split costs lock maintenance.
+# resolves for linux only. Not a convenience: the image pins one python:3.12.x patch release on
+# its FROM line (the offline guard rejects a floating `3.12-slim` tag) and the app is never
+# installed on win32 or macos, and every extra split costs lock maintenance.
 environments = ["sys_platform == 'linux'"]
 # textract==1.6.5 pins its own dependencies with `~=`, and this environment has installed
 # newer ones next to it since both pins landed in 0b0b558 (2025-11-15): the image runs
