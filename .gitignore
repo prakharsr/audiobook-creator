@@ -38,6 +38,10 @@ static_files/narrator_voices/*.txt
 !static_files/narrator_voices/default_voice.txt
 tts_configs/.generated/
 .tts_test/
+# The checkpoint guard's scratch tree: it builds a book and a torn checkpoint here and
+# removes the directory in a finally, so a cancelled or killed run can leave it behind, and
+# this repo commits with explicit paths precisely so nothing untracked gets swept in.
+_test_tmp/
 .claude
 
 # Local-only probe scripts and one-off artifacts (kept on the maintainer's box,
