@@ -869,7 +869,9 @@ def _import_resolution_problems(sources: dict[str, tuple[str, str]]) -> list[str
     attributed to the sibling - the file that would actually be loaded.
 
     Measured 2026-11-27 over the 34 tracked `.py`: the bare from-imports of a repo module are
-    `app.py`'s three imports of the root-level stage modules and the two probes' five names out of
+    `app.py`'s five imports of root-level modules (`book_to_txt`,
+    `identify_characters_and_output_book_to_jsonl`, `generate_audiobook`, `add_emotion_tags`,
+    `generate_voice_designs`) and the two probes' five names out of
     `voice_design_ab_test.py`, and no tracked file's name shadows an installed or stdlib module
     that this repo imports by bare name - so nothing is attributed to the wrong file today, and
     the collision that would matter is already attributed the way run time resolves it.
