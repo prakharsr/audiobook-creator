@@ -22,17 +22,23 @@ RUN apt-get update && apt-get install -y \
     libnss3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv - the tool that installs the locked closure below - pinned, and pinned forward.
+# Install uv - the tool that installs the locked closure below - pinned to an advisory floor.
 # Every uv before 0.13.4 verifies TLS against a vendored copy of the root-certs bundle that
 # still trusts the emSign ECC Root CA - G3, whose intermediate CA keys were compromised
-# (GHSA-hq85-5cpj-mr62, CRITICAL). It is uv, not certifi, that fetches the wheels this image
-# runs on, so the certifi bump inside requirements.txt does not cover this step. The same floor
-# clears GHSA-4gg8-gxpx-9rph (fixed 0.11.15) and GHSA-pjjw-68hj-v9mw (0.11.6). The pin is not
-# paid for in reproducibility: measured 2026-11-26, uv 0.13.4 exports the committed uv.lock with
-# the same 197 name==version pairs the 0.8.11 export carried (the only difference is the -o path
-# written into the generated header). The offline guard tests/test_app_dependency_lock.py reddens
-# if this line loses its version or drops below that floor; only a docker build can confirm
-# 0.13.4 still takes the install flags below.
+# (GHSA-hq85-5cpj-mr62, CRITICAL, first patched exactly at 0.13.4). It is uv, not certifi, that
+# fetches the wheels this image runs on, so the certifi bump inside requirements.txt does not
+# cover this step; the same floor clears GHSA-4gg8-gxpx-9rph (0.11.15), GHSA-pjjw-68hj-v9mw
+# (0.11.6) and the Windows-only GHSA-2cv4-cqwr-gwf7 (0.12.18).
+# What a measurement on this box can and cannot attest to, re-read 2026-11-26: the uv on PATH is
+# 0.8.11 - the version that wrote requirements.txt - and `uv export --frozen` on the committed
+# lock reproduces that file's 197 name==version pairs exactly, differing only in the -o path the
+# generated header records. uv 0.13.4 has never run here (uv's own wheel cache holds 0.13.7 and
+# 0.13.10, not 0.13.4), so the equivalence AT THIS PIN is inferred rather than measured, and
+# whether 0.13.4 still takes the install flags below is a docker build question. Both wait on the
+# operator's build. PyPI has 0.13.5 through 0.13.10 above this floor, so the next dependency scan
+# moves the pin and measures whatever it lands on.
+# The offline guard tests/test_app_dependency_lock.py reddens if this line loses its version or
+# drops below that floor.
 RUN pip install uv==0.13.4
 
 # Install Calibre
