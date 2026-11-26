@@ -818,11 +818,12 @@ def _module_level_bindings(source: str) -> set[str] | None:
 def _tracked_python_sources() -> dict[str, tuple[str, str]]:
     """module name -> (repo-relative path, source) for every .py this repo tracks.
 
-    Tracked, not every .py under the root: the working tree carries untracked macOS AppleDouble
-    `._*.py` sidecars and at least one of them does not parse, so a filesystem walk would redden
-    this guard over a file git has never seen - the same fact that scopes any compileall or lint
-    pass (re-read 2026-11-27). git answers the question, because the set that matters is the set
-    the release ships and not the set one machine happens to hold.
+    Tracked, not every .py under the root, because the set that matters is the set the release
+    ships and not the set one machine happens to hold: this tree can carry untracked macOS
+    AppleDouble `._*.py` sidecars, at least one of which does not parse, and a filesystem walk
+    would then redden this guard over a file git has never seen (that is also what scopes any
+    compileall or lint pass; re-read 2026-11-27 - no such sidecar is present right now, so the
+    scoping is not there for a file that happens to be sitting here today).
     """
     git = shutil.which("git")
     if git is None:

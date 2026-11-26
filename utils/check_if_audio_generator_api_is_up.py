@@ -60,8 +60,12 @@ async def check_if_audio_generator_api_is_up(client, httpx_client=None):
         # Entering the context is the probe: the SDK makes the request there and raises an
         # APIStatusError for a non-2xx status (measured 2026-11-27 against a local handler
         # returning 500 - it raises InternalServerError), so reaching the return means the
-        # endpoint answered. Nothing reads the audio bytes; see the open finding on a 200 that
-        # carries a JSON error body instead of audio.
+        # endpoint answered. What it does NOT prove is the gap the Qwen3-TTS branch beside it
+        # closes: `_check_qwen3_tts_api:105-111` rejects a 200 whose body starts with `{"error"`
+        # (an error JSON served with a success status), and nothing here reads a byte of the
+        # response, so a 200 carrying no audio still passes this branch. Retiring that
+        # difference, or recording why the kokoro / orpheus path need not check, is open work
+        # carried in docs/prerelease_productionize_implementation_handoff.md.
         async with client.audio.speech.with_streaming_response.create(
             model=TTS_MODEL,
             voice=voice,
