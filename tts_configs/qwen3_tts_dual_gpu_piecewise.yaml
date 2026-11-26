@@ -18,7 +18,9 @@
 # ships the 0.34.0 pair on Model Runner V2, and at the 0.32.0 pair installed here v1 is still
 # legal and remains the deploy default (vllm_omni/config/stage_config.py:1084), so the pin is
 # what fixes the runner at either version. CAVEAT - this probe was designed against V1 and its
-# seed readout does not carry to V2: plan §2g reads the 0.34.0 source (attributing it to upstream
+# seed readout does not carry to V2: the 0.34.0 reading recorded in
+# docs/prerelease_productionize_implementation_handoff.md (plan §2g is its origin; the plan file is
+# not tracked in git, that board is) reads that source (attributing it to upstream
 # #10503, a number that resolves in no tree on this box) as making the talker-MTP step choose its
 # own CUDA graph mode, so PIECEWISE no longer isolates the variable this file was written to test.
 # Re-establish that single variable before trusting a readout, and see plan §4 WP-B-6 for the
