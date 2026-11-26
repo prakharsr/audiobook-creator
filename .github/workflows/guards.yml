@@ -1,0 +1,69 @@
+# The repo's guards are standalone scripts, not a pytest suite: no case function in `tests/`
+# carries pytest's collection prefix and each file is driven by its own `main()`, so a `pytest`
+# step imports the modules, collects zero items and executes none of the cases (measured
+# 2026-11-27: `collected 0 items`, exit 5 - it fails red with nothing run rather than passing
+# vacuously, and it even imports `scripts/qa/voice_design_ab_test.py`, which matches `*_test.py`).
+# So this file runs the six scripts and keeps their exit codes. Plan §6 decision 7 - now tracked
+# in docs/decisions.md - is the ruling that the guards stay script-shaped; anyone adopting a
+# runner updates that entry as well as this file.
+name: guards
+
+on:
+  push:
+    branches: [main, "release/*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A later push to the same ref makes the older run pointless.
+concurrency:
+  group: guards-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned to the exact newest release of each action, both read from their own tag lists on
+      # 2026-11-27. A dated reading, like every other pin here: bump deliberately, not by drift.
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          # Reads `requires-python` from pyproject.toml and floats inside it. The Docker image
+          # pins one patch release (python:3.12.16) because its FROM line is a provenance claim
+          # for the shipped app; these guards read no patch-specific behaviour, and a future
+          # 3.12.x that breaks one is worth learning about here.
+          python-version-file: pyproject.toml
+
+      - name: Install uv at the image's pin
+        # The same pin the Dockerfile installs, so the resolver this job checks with is the
+        # resolver the shipped image is built with. No action needed for it, so one less
+        # third-party dependency in the path.
+        run: python -m pip install --no-cache-dir uv==0.13.4
+
+      - name: Build the environment from the lockfile only
+        # `--frozen`: never re-resolve; the committed uv.lock decides. It resolves for linux
+        # alone ([tool.uv] `environments`), which is why this job is ubuntu-latest. `--extra dev`
+        # adds the lint and type-stub pins, which the runtime image deliberately leaves behind.
+        run: uv sync --frozen --extra dev
+
+      # Run from the repo root: the guards resolve the repo through their own `sys.path` inserts,
+      # one shells out to `git ls-files` (present on the runner), and none reads a `.env` file -
+      # `.env_sample` and the tracked docs are all they need. Each step is one guard, so a failure
+      # names the guard without reading a log.
+      - name: lint (ruff, config in pyproject.toml)
+        run: .venv/bin/ruff check .
+      - name: app dependency lock guard
+        run: .venv/bin/python tests/test_app_dependency_lock.py
+      - name: deploy profile defaults guard
+        run: .venv/bin/python tests/test_deploy_profile_defaults.py
+      - name: handoff runbook claims guard
+        run: .venv/bin/python tests/test_handoff_runbook_claims.py
+      - name: character identification checkpoint guard
+        run: .venv/bin/python tests/test_char_id_checkpoint.py
+      - name: character name resolution guard
+        run: .venv/bin/python tests/test_character_name_resolution.py
+      - name: voice design parallelism guard
+        run: .venv/bin/python tests/test_voice_design_parallel.py
