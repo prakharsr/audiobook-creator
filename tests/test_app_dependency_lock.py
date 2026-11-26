@@ -28,11 +28,11 @@ Cases:
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, named either in the manifest or in the install file, which is what
      keeps the lock portable across GPUs (decision 2).
-  3. The image pins what it builds with    - FROM carries a full X.Y.Z (an exact `@sha256`
-     digest counts as the stronger form and is accepted), and the uv layer carries a full
-     version at or above MIN_IMAGE_UV_VERSION, so neither the interpreter nor the tool that
-     reads the lock moves under the lock - and that tool needs its own floor because it
-     verifies TLS against vendored roots, not certifi's - and the image really installs the
+  3. The image pins what it builds with    - FROM carries a full X.Y.Z (a variant or codename
+     suffix and an exact `@sha256` digest pin it tighter and are accepted), and the uv layer
+     carries a full version at or above MIN_IMAGE_UV_VERSION, so neither the interpreter nor the
+     tool that reads the lock moves under the lock - and that tool needs its own floor because
+     it verifies TLS against vendored roots, not certifi's - and the image really installs the
      exported file with `--no-deps`.
   4. The unsatisfiable pair stays declared - the three overrides that let the image
      install newer libraries than textract allows are still in the manifest, so a
@@ -365,17 +365,20 @@ def _image_install_problems(dockerfile: str) -> list[str]:
 
 
 def _base_python_problems(dockerfile: str) -> list[str]:
-    """The interpreter pin as a problem list. A floating minor tag (`3.12-slim`) means the
-    interpreter - and with it every CPython security fix - changes whenever the base image is
-    rebuilt, so the lock alone stops reproducing the build. A `@sha256` digest is a *stronger*
-    pin than a bare tag, so the digest suffix is resolved before the tag is judged instead of
-    being reported: rejecting it would push the image back towards the weaker floating form."""
+    """The interpreter pin as a problem list. What the check exists for is the patch number: a
+    floating minor tag (`3.12-slim`) means the interpreter - and with it every CPython security
+    fix - changes whenever the base image is rebuilt, so the lock alone stops reproducing the
+    build. Anything that pins the patch *tighter* is accepted rather than reported, because
+    rejecting it would push the image back towards the floating form: that means a `@sha256`
+    digest (the strongest pin available) and a variant or distro-codename suffix
+    (`3.12.16-slim-bookworm`), both of which the previous version of this check turned away
+    while it still let any `3.12.x` through."""
     base = re.search(r"(?m)^FROM\s+python:([^\s]+)", dockerfile)
     if base is None:
         return ["Dockerfile has no `FROM python:...` line to read a pin from"]
     tag, sep, digest = base.group(1).partition("@")
     problems: list[str] = []
-    if not re.fullmatch(r"3\.12\.\d+(-slim)?", tag):
+    if not re.fullmatch(r"3\.12\.\d+(?:[-._][A-Za-z0-9._-]+)*", tag):
         problems.append(
             f"Dockerfile base is `python:{base.group(1)}`: a moving minor tag (`3.12-slim`) means "
             f"the interpreter - and with it every CPython security fix - changes whenever the "
@@ -395,13 +398,20 @@ def case_image_pins_its_python_patch() -> None:
         (f"FROM python:3.12-slim@{digest}\n", True),
         (f"FROM python:3.12.16-slim@{digest}\n", False),
         (f"FROM python:3.12.16-slim@{digest[:20]}\n", True),
+        # The rule is the patch number, not the string `-slim`: a distro-codename or variant
+        # suffix pins the base tighter than a bare `-slim` does, exactly like the digest the
+        # case already accepts, so rejecting it pushes the image back towards the floating form.
+        ("FROM python:3.12.16-slim-bookworm\n", False),
+        ("FROM python:3.12.16-alpine3.22\n", False),
+        ("FROM python:3.12-slim-bookworm\n", True),
     ):
         reported = bool(_base_python_problems(text))
         if reported != must_report:
             raise AssertionError(
                 f"the base-image check reads `{text.strip()}` as "
                 f"{'a problem' if reported else 'clean'}, but the rule is: a full patch number "
-                f"required, an exact `@sha256:<64 hex>` digest accepted as the stronger form")
+                f"required, and anything that pins it tighter - a variant or codename suffix, "
+                f"or an exact `@sha256:<64 hex>` digest - accepted")
     problems = _base_python_problems(dockerfile)
     if problems:
         raise AssertionError("; ".join(problems))
