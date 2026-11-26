@@ -94,7 +94,7 @@ Watch the demo video:
 ### Initial Setup
 - Install [Docker](https://www.docker.com/products/docker-desktop/)
 - Make sure host networking is enabled in your docker setup : https://docs.docker.com/engine/network/drivers/host/. Host networking is currently supported in Linux and in docker desktop. To use with [docker desktop, follow these steps](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
-- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., using LM Studio with `Qwen/Qwen3-30B-A3B-Instruct-2507`).
+- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., using LM Studio with `Qwen/Qwen3.8-27B`). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
 - **Set up TTS Engine**: Choose between Kokoro, Orpheus, or Qwen3-TTS models:
 
    ### Option 1: Kokoro TTS (Recommended for most users)
@@ -106,7 +106,7 @@ Watch the demo video:
 
    Set up the Kokoro TTS model via [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI). To get started, run the docker image using the following command:
 
-   For CUDA based GPU inference (Apple Silicon GPUs currently not supported, use CPU based inference instead). Choose the value of TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE based on [this guide](#parallel-batch-inferencing-of-audio-for-faster-audio-generation).
+   For CUDA based GPU inference (Apple Silicon GPUs currently not supported, use CPU based inference instead). `--workers` bounds the Kokoro server; `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` bounds how many requests this app sends at it — a client-side semaphore, default 1 in `utils/llm_settings.py:148`, taken at `generate_audiobook.py:450` and `generate_audiobook.py:778` — so raise the two together or the extra workers sit idle. Size that value with [this guide](#parallel-batch-inferencing-of-audio-for-faster-audio-generation) and `export` it before the `docker run` below, which substitutes it as `${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}`.
 
    ```bash
   docker run \
@@ -116,7 +116,7 @@ Watch the demo video:
     --gpus all \
     ghcr.io/remsky/kokoro-fastapi-gpu:v0.2.1 \
     uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
-    --workers {TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}
+    --workers ${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}
    ```
 
    For CPU based inference. In this case you can keep number of workers as 1 as only mostly GPU based inferencing benefits from parallel workers and batch requests.
@@ -130,6 +130,8 @@ Watch the demo video:
     uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
     --workers 1
    ```
+
+   The tag is a deliberate pin, not the newest image: the registry still serves `v0.2.1` for both images (read from `ghcr.io` on 2026-11-27), and the same two repositories now go up to `v0.9.2` (GPU) and `v0.10.0` (CPU). Nothing in this repository reads or pins the Kokoro server's version, so those newer tags are untested with this app.
 
    </details>
 
@@ -376,7 +378,7 @@ Expand to view
 
 ### LLM Model Recommendations
 
-**Recommended:** Qwen3.8-27B as an unsloth 3kxl dynamic-quant GGUF, served via llama.cpp with a 90k context window — it fits comfortably on 16 GB VRAM. The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
+**Recommended:** Qwen3.8-27B as an unsloth dynamic-quant GGUF — the tier this project is tuned for is `Qwen3.8-27B-UD-Q3_K_XL.gguf` (file name read from the [unsloth repository](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) on 2026-11-27, which carries the other `UD-*` tiers too) — served via llama.cpp with a 90k context window, which is what `MAX_CONTEXT_WINDOW` defaults to (`utils/llm_settings.py:91`); it fits comfortably on 16 GB VRAM. The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
 
 Use these env settings with it:
 
@@ -409,7 +411,7 @@ Choose the value of **TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE** based on your avail
 - If you face issues of running out of memory then consider lowering the value for both workers and for the env variable.
 
 #### For Orpheus TTS:
-- The Orpheus TTS FastAPI server with vLLM backend provides native async parallel processing capabilities with significant performance improvements (up to 4x faster for long texts).
+- The Orpheus TTS FastAPI server with vLLM backend provides native async parallel processing: its repository (read 2026-11-27) documents async parallel chunk processing on vLLM's `AsyncLLMEngine`, intelligent text chunking, and adaptive retry logic with up to 5 attempts. The `up to 4x faster for long texts` figure is this project's own observation — the upstream repository states the gain without a number.
 - The `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` parameter controls the number of concurrent requests to the Orpheus server, taking advantage of its advanced async processing pipeline.
 - **Recommended values**: Start with 4-8 for most setups. Higher values (8-16) can be used with sufficient VRAM and GPU processing power.
 - The server automatically handles intelligent text chunking and parallel token generation, providing optimal performance without manual tuning.
