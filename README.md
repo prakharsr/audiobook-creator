@@ -160,11 +160,11 @@ Watch the demo video:
 
    #### Setup: Install vllm-omni
 
-   Install the exact pinned versions below. These are the versions this project was verified against — v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens), so do not float these to latest without re-testing:
+   Install the exact pinned versions below. They are the pairing this repo's deploy profiles and `scripts/serve_qwen3_tts.py` are written for, and both names have to be pinned together: published vllm-omni metadata declares no vllm core requirement, so installing one alone floats the other. **[not-yet-booted]** — these pins come from the two releases' own metadata, not from a run; nothing in this repo has booted or listened at this pairing yet, so what this section says about the stack's behaviour is upstream's history, not a verification this project performed. Do not float the pins to latest without re-testing: v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens):
 
    ```bash
-   pip install "vllm==0.28.0"
-   pip install "vllm-omni==0.28.0"
+   pip install "vllm==0.34.0"
+   pip install "vllm-omni==0.34.0"
    ```
 
    #### Start the TTS Server(s)
@@ -194,7 +194,7 @@ Watch the demo video:
    **Tuning for your card** — override these in `.env` (all optional; blank keeps the profile value), then watch `nvidia-smi` and raise them until just before OOM:
 
    - `QWEN3_TTS_GPU_MEMORY_UTIL_STAGE0` / `QWEN3_TTS_GPU_MEMORY_UTIL_STAGE1` — per-stage GPU memory fraction. On a single GPU the two stages share the card, so keep their sum below ~0.85.
-   - `QWEN3_TTS_MAX_NUM_SEQS_STAGE0` / `QWEN3_TTS_MAX_NUM_SEQS_STAGE1` — per-stage concurrency. Keep STAGE0 at or below the stage-0 KV concurrency vLLM prints at boot (`Maximum concurrency for 4096 tokens per request`); exceeding it makes the engine preempt (harmless since v0.28; the talker now resumes cleanly), which is wasted scheduler churn. Higher means more request batching but more KV memory. (The old single `QWEN3_TTS_MAX_NUM_SEQS`, which set both stages, is deprecated but still honored.)
+   - `QWEN3_TTS_MAX_NUM_SEQS_STAGE0` / `QWEN3_TTS_MAX_NUM_SEQS_STAGE1` — per-stage concurrency. Keep STAGE0 at or below the stage-0 KV concurrency vLLM prints at boot (`Maximum concurrency for 4096 tokens per request`); exceeding it makes the engine preempt, which is wasted scheduler churn (upstream fixed the talker's preempt-resume crash in v0.28, so preemption is harmless from there on — **[not-yet-booted]**: observed on an earlier pairing, never at the pins above). Higher means more request batching but more KV memory. (The old single `QWEN3_TTS_MAX_NUM_SEQS`, which set both stages, is deprecated but still honored.)
    - `QWEN3_TTS_DEVICE` — CUDA device index (single-GPU profiles only).
 
    </details>

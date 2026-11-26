@@ -33,6 +33,10 @@ tts_configs/.generated/<role>.yaml, and execs `vllm serve ... --omni`.
 The YAML is edited via a PyYAML round-trip (not text substitution) so
 indentation, quoting, and value types cannot be silently corrupted. Any knob
 left unset in .env keeps the base profile's value.
+
+The vllm / vllm-omni pairing to install on the serving box is recorded once, in
+SERVING_STACK_PINS below, and quoted by the README install block; the offline
+guard tests/test_app_dependency_lock.py keeps the three in step.
 """
 
 import os
@@ -48,6 +52,20 @@ load_dotenv()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATED_DIR = REPO_ROOT / "tts_configs" / ".generated"
 DEFAULT_PROFILE = "tts_configs/qwen3_tts_dual_gpu.yaml"
+
+# The serving-stack pairing this repo tells an operator to install, and its one tracked home.
+# Neither name is a dependency of the app: the image installs neither of them, which is what keeps
+# the app lock portable across GPUs (case 2 of tests/test_app_dependency_lock.py). This is the
+# install matrix for the box that SERVES the TTS, and the two names move together because each
+# vllm-omni release pins the vllm core of the same number - a half-bump boots the two stages on
+# runners that disagree. That guard reads this constant, requires it to hold an exact pin for both
+# names, forbids a hardcoded serving version anywhere else in this file, and requires the README
+# install block to name exactly these pins; the usage text and the install hint below are built
+# from it so neither can go stale on its own. What a box actually has installed is that
+# environment's own package metadata, never this constant.
+SERVING_STACK_PINS = {"vllm": "0.34.0", "vllm-omni": "0.34.0"}
+SERVING_STACK_INSTALL = "pip install " + " ".join(
+    f'"{name}=={pin}"' for name, pin in SERVING_STACK_PINS.items())
 
 # Per-role defaults, derived from the same .env keys the app already uses to
 # call these servers (utils/check_if_audio_generator_api_is_up.py) so the server
@@ -167,7 +185,8 @@ def _apply_overrides(config):
 
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ROLES:
-        _fail("usage: serve_qwen3_tts.py <voicedesign|base>")
+        _fail(f"usage: serve_qwen3_tts.py <{'|'.join(ROLES)}> "
+              f"(serving environment: {SERVING_STACK_INSTALL})")
 
     role = sys.argv[1]
     role_cfg = ROLES[role]
@@ -213,8 +232,8 @@ def main():
     try:
         os.execvp("vllm", argv)
     except FileNotFoundError:
-        _fail("`vllm` executable not found on PATH. Install vllm-omni: "
-              "pip install \"vllm-omni==0.28.0\"")
+        _fail(f"`vllm` executable not found on PATH. Install the serving stack: "
+              f"{SERVING_STACK_INSTALL}")
 
 
 if __name__ == "__main__":

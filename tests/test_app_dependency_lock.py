@@ -1,8 +1,9 @@
 """
-Offline guard for the shipped app environment: the lock, its export, and the image that
-installs them. No GPU, no LLM call, no network, no installer - it reads the four tracked
-files the build is made of (pyproject.toml, uv.lock, requirements.txt, Dockerfile) and
-asserts they still describe the same environment.
+Offline guard for the shipped app environment and the serving install: the lock, its export, the
+image that installs them, and the pairing an operator installs beside the image. No GPU, no LLM
+call, no network, no installer - it reads the six tracked files the build and the serving install
+are made of (pyproject.toml, uv.lock, requirements.txt, Dockerfile, scripts/serve_qwen3_tts.py,
+README.md) and asserts they still describe the same environment.
 
 Run from the repo root:  .venv/bin/python tests/test_app_dependency_lock.py
 
@@ -43,10 +44,17 @@ Cases:
      never notices a manifest that drifted from it (measured: declaring click==99.0.0
      over a lock holding 8.4.1 exports 8.4.1 and exits 0). Cases 1-4 check the lock
      against the file built from it; this is the only one that reads the manifest.
+  6. The serving pairing has one home   - the vllm / vllm-omni pairing lives in one constant in
+     scripts/serve_qwen3_tts.py, which builds its own usage and install text from it, holds no
+     other serving version, and is pinned for both names at exact versions; the README install
+     block, which is what an operator copies, has to name exactly those pins. This pairing cannot
+     go into the lock (case 2), so a copy nothing compares is the only way it can rot - and it
+     had: the README and the wrapper's error text both still said 0.28.0 after the profiles moved.
 """
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -61,6 +69,8 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 LOCK = REPO_ROOT / "uv.lock"
 REQUIREMENTS = REPO_ROOT / "requirements.txt"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
+SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
+README = REPO_ROOT / "README.md"
 
 DEV_EXTRA = "dev"
 SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
@@ -621,12 +631,130 @@ def case_textract_overrides_are_still_declared() -> None:
         )
 
 
+# --- The serving-stack pairing: one tracked home, and the README copy has to agree with it ------
+
+# The pairing an operator installs is deliberately absent from uv.lock and requirements.txt (case 2
+# keeps it out so the app lock stays portable across GPUs), so it lives in a constant the serve
+# wrapper builds its own install text from, and the README install block is a hand-written copy of
+# it. Copies nothing compares are how `0.28.0` survived in the README and in the wrapper's error
+# text after the deploy profiles moved to a different pairing: three places naming it, each rotting
+# on its own.
+SERVING_NAMES = ("vllm", "vllm-omni")
+# `<name>==<version>` - the shape a stranded or contradicting serving-stack pin takes in either file.
+_SERVING_PIN_RE = re.compile(r"\b(vllm-omni|vllm)==['\"]?([0-9][0-9.]*)")
+
+
+def _serving_pins_of(wrapper_source: str) -> dict[str, str]:
+    """`SERVING_STACK_PINS` from the wrapper source as name -> pin, or {} when the file no longer
+    holds that name bound to a plain dict of strings. Parsed with `ast`, not a regex, so a
+    reformatted dict, a comment inside it, or a value that is not a dict cannot read as a pairing
+    the wrapper does not actually hold."""
+    try:
+        tree = ast.parse(wrapper_source)
+    except SyntaxError:
+        return {}
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        if not any(isinstance(t, ast.Name) and t.id == "SERVING_STACK_PINS" for t in targets):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, TypeError):
+            return {}
+        if isinstance(value, dict) and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+            return dict(value)
+        return {}
+    return {}
+
+
+def _serving_pairing_problems(wrapper_source: str, readme: str) -> list[str]:
+    """Ways the pairing record can come apart: no home at all, one name missing, a pin that is not
+    a pin, a version hardcoded in the file that is supposed to interpolate the constant, or a
+    README advertising a different pairing than the one the wrapper and the profiles are written
+    for - which is the state an operator copies by hand and then boots a stack the profiles say
+    cannot run."""
+    pins = _serving_pins_of(wrapper_source)
+    if not pins:
+        return ["`scripts/serve_qwen3_tts.py` no longer binds SERVING_STACK_PINS to a dict of "
+                "package -> pinned version, so the pairing an operator installs has no tracked "
+                "home - it belongs there rather than in deploy-profile header comments, because "
+                "six comments each rot on their own"]
+    problems: list[str] = []
+    malformed = set()
+    for name in SERVING_NAMES:
+        if name not in pins:
+            problems.append(f"SERVING_STACK_PINS does not name {name}: the install command has to "
+                            f"pin both, because published vllm-omni metadata declares no vllm "
+                            f"Requires-Dist, so naming one floats the other")
+            malformed.add(name)
+        elif not re.fullmatch(r"\d+(\.\d+)*", pins[name]):
+            problems.append(f"SERVING_STACK_PINS[{name!r}] is {pins[name]!r}, not an exact version: "
+                            f"a floating pairing resolves differently on every box, and the deploy "
+                            f"profiles are keyed to one pairing")
+            malformed.add(name)
+    stranded = sorted({f"{n}=={v}" for n, v in _SERVING_PIN_RE.findall(wrapper_source)})
+    if stranded:
+        problems.append(f"the serve wrapper hardcodes a serving-stack version {stranded}: only "
+                        f"SERVING_STACK_PINS may hold a number, so the usage text and the install "
+                        f"hint cannot drift from the record")
+    readme_pins: dict[str, set[str]] = {}
+    for name, version in _SERVING_PIN_RE.findall(readme):
+        readme_pins.setdefault(name, set()).add(version)
+    for name, pin in sorted(pins.items()):
+        if name in malformed:
+            continue  # the home is the actionable problem; comparing a malformed pin helps nobody
+        found = readme_pins.get(name, set())
+        if not found:
+            problems.append(f"README.md names no {name} pin: its install block is the only copy an "
+                            f"operator reads, and installing nothing takes whatever is newest")
+        elif found != {pin}:
+            problems.append(f"README.md advertises {sorted(found)} for {name} while the tracked "
+                            f"pairing pins {name}=={pin}: the profiles and the wrapper are written "
+                            f"for the latter, and the README is what gets copied")
+    return problems
+
+
+def case_serving_pairing_has_one_home() -> None:
+    good_wrapper = 'SERVING_STACK_PINS = {"vllm": "0.34.0", "vllm-omni": "0.34.0"}\n'
+    good_readme = ('```bash\npip install "vllm==0.34.0"\n'
+                   'pip install "vllm-omni==0.34.0"\n```\n')
+    # The live tree can show only one of these states at a time, so each failure mode is exercised
+    # on text it does not currently hold: a shipped README that agrees cannot prove the check works.
+    for wrapper_text, readme_text, expected in (
+        (good_wrapper, good_readme, 0),
+        ("SERVING_STACK_PINS = []\n", good_readme, 1),
+        ('SERVING_STACK_PINS = {"vllm": "0.34.0"}\n', good_readme, 1),
+        ('SERVING_STACK_PINS = {"vllm": ">=0.34", "vllm-omni": "0.34.0"}\n', good_readme, 1),
+        (good_wrapper + '_HINT = "pip install \\"vllm-omni==0.28.0\\""\n', good_readme, 1),
+        (good_wrapper, 'pip install "vllm==0.28.0"\npip install "vllm-omni==0.28.0"\n', 2),
+        (good_wrapper, "no pins here\n", 2),
+    ):
+        got = _serving_pairing_problems(wrapper_text, readme_text)
+        if len(got) != expected:
+            raise AssertionError(
+                f"the pairing check read wrapper={wrapper_text.strip()!r} and "
+                f"README={readme_text.strip()!r} as {got}, but it has to report exactly "
+                f"{expected} problem(s): a missing or non-dict home, a missing name, a pin that is "
+                f"not an exact version, a version hardcoded in the wrapper, and a README that "
+                f"disagrees or names nothing are each exactly one problem")
+    problems = _serving_pairing_problems(SERVE_WRAPPER.read_text(encoding="utf-8"),
+                                         README.read_text(encoding="utf-8"))
+    if problems:
+        raise AssertionError("; ".join(problems))
+
+
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
     ("Dockerfile pins its Python patch and its uv, and installs the exported file", case_image_pins_its_python_patch),
     ("the textract conflicts are declared, not hidden", case_textract_overrides_are_still_declared),
     ("the manifest's pins are the versions the lock holds", case_manifest_pins_match_the_lock),
+    ("the serving pairing has one home and the README copy matches it", case_serving_pairing_has_one_home),
 ]
 
 
