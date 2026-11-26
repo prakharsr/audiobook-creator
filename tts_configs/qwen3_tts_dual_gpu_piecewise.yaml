@@ -23,8 +23,10 @@
 # not tracked in git, that board is) reads that source (attributing it to upstream
 # #10503, a number that resolves in no tree on this box) as making the talker-MTP step choose its
 # own CUDA graph mode, so PIECEWISE no longer isolates the variable this file was written to test.
-# Re-establish that single variable before trusting a readout, and see plan §4 WP-B-6 for the
-# seed re-test redesigned for the V2 runner.
+# Re-establish that single variable before trusting a readout. The redesign of that re-test for the
+# V2 runner is recorded in docs/prerelease_productionize_implementation_handoff.md ("Next piece of
+# work"), the tracked file; plan §4 WP-B-6 is where the instruction originated, and the plan file is
+# not in git.
 model_runner: v2
 async_chunk: true
 
