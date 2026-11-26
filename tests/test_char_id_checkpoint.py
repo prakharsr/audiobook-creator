@@ -251,7 +251,6 @@ async def _run_fresh_full(text):
     assert not crashed, "[case1] unexpected crash"
     assert yields[0].startswith("Starting fresh"), f"[case1] mode={yields[0]!r}"
 
-    total_items = len(cel.preprocess_text_into_lines(text))
     total_batches = len(cel.compute_pass1_batches(cel.preprocess_text_into_lines(text)))
     total_dialogue = sum(1 for it in cel.preprocess_text_into_lines(text) if it["type"] == "dialogue")
 

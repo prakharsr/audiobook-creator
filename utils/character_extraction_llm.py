@@ -1314,11 +1314,6 @@ async def extract_character_info_from_batch(
         system_prompt = _CHARACTER_EXTRACTION_SYSTEM_PROMPT
 
         user_prompt = render_character_extraction_user(character_context, batch_text)
-        
-        # Count tokens for monitoring
-        system_tokens = count_tokens(system_prompt)
-        user_tokens = count_tokens(user_prompt)
-        total_input_tokens = system_tokens + user_tokens
 
         # Manual retry logic for context overflow (LLM repetition loops)
         max_retries = 3

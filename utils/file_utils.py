@@ -23,7 +23,7 @@ import traceback
 
 def empty_file(file_name):
     # Open the file in write mode to make it empty
-    with open(file_name, 'w', encoding='utf-8') as file:
+    with open(file_name, 'w', encoding='utf-8'):
         pass  # No content is written, so the file becomes empty
 
 def empty_directory(directory_path):

@@ -57,6 +57,11 @@ async def check_if_audio_generator_api_is_up(client, httpx_client=None):
             voice = "af_heart"
         elif TTS_MODEL == "orpheus":
             voice = "tara"
+        # Entering the context is the probe: the SDK makes the request there and raises an
+        # APIStatusError for a non-2xx status (measured 2026-11-27 against a local handler
+        # returning 500 - it raises InternalServerError), so reaching the return means the
+        # endpoint answered. Nothing reads the audio bytes; see the open finding on a 200 that
+        # carries a JSON error body instead of audio.
         async with client.audio.speech.with_streaming_response.create(
             model=TTS_MODEL,
             voice=voice,
@@ -64,7 +69,7 @@ async def check_if_audio_generator_api_is_up(client, httpx_client=None):
             speed=0.85,
             input="Hello, how are you ?",
             timeout=1800
-        ) as response:
+        ):
             return True, None
     except Exception as e:
         traceback.print_exc()
