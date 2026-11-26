@@ -8,6 +8,11 @@ todo.md
 .venv/
 .DS_Store
 .env
+# A developer's own variants (.env.local, .env.bak, .env.server) hold real keys,
+# and only `.env` was ignored here until 2026-11-27 - one of them would have been
+# offered up as a new file to commit. The committed template is `.env_sample`, an
+# underscore name that `.env.*` does not match, so this hides nothing tracked.
+.env.*
 character_gender_map.json
 converted_book.txt
 speaker_attributed_book.jsonl
