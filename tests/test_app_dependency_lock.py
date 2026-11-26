@@ -225,6 +225,18 @@ def _bare_name(requirement: str) -> str:
     return _normalized(head)
 
 
+def _declared_pin(requirement: str) -> str:
+    """The exact version a requirement declares, or "" when it declares none. The environment
+    marker is dropped first (its `sys_platform == "linux"` is not a version) and so is the
+    extras bracket, then the specifier section is read for `==`: `six<2` and
+    `argcomplete>=3.5,<4` pin nothing and must read as nothing, or case 5 reports them as a
+    version uv.lock is missing rather than as unpinned."""
+    spec = re.split(r";", str(requirement).strip(), 1)[0]
+    spec = re.sub(r"\[[^\]]*\]", "", spec, count=1)
+    match = re.search(r"==\s*([A-Za-z0-9][A-Za-z0-9.!+_*-]*)", spec)
+    return match.group(1) if match else ""
+
+
 def _declared_requirements(manifest: dict) -> dict[str, str]:
     """Every requirement the manifest declares, in every section that ships or gets
     installed - the runtime dependencies and every extra - keyed by bare name."""
@@ -234,8 +246,7 @@ def _declared_requirements(manifest: dict) -> dict[str, str]:
         rows.extend(group)
     out: dict[str, str] = {}
     for row in rows:
-        text = str(row)
-        out[_bare_name(text)] = text.partition("==")[2].split(";", 1)[0].strip()
+        out[_bare_name(str(row))] = _declared_pin(str(row))
     return out
 
 
@@ -498,6 +509,30 @@ def _manifest_lock_mismatches(declared: dict[str, str], lock: dict[str, str]) ->
 
 
 def case_manifest_pins_match_the_lock() -> None:
+    # An environment marker and an extras bracket both contain `==`, so the pin has to be read
+    # from the specifier section alone: partitioning the whole requirement on `==` read
+    # `uvicorn[standard]>=0.30; sys_platform == "linux"` as pinning a version called `linux`,
+    # which case 5 then reports as a version the lock does not hold rather than as the honest
+    # "declared without ==". Unexercised by the live manifest - all 176 runtime pins are exact
+    # `==` - which is exactly why it is checked here on the forms the manifest can grow.
+    forms = _declared_requirements({"project": {
+        "dependencies": [
+            "textract==1.6.5",
+            "docx2txt[all]==0.9",
+            "six<2",
+            'uvicorn[standard]>=0.30; sys_platform == "linux"',
+            'websockets>=15.0; python_version == "3.12"',
+        ],
+        "optional-dependencies": {"dev": ["ruff==0.14.5"]},
+    }})
+    if forms != {"textract": "1.6.5", "docx2txt": "0.9", "six": "", "uvicorn": "",
+                 "websockets": "", "ruff": "0.14.5"}:
+        raise AssertionError(
+            f"the manifest reader mis-reads which requirements pin a version: {forms}. The "
+            f"version must come from the specifier section only - a marker (`; sys_platform == "
+            f"\"linux\"`) and an extras bracket both contain `==` - and a declaration written "
+            f"with any other operator must read as unpinned, not as a version uv.lock cannot "
+            f"hold")
     declared = _declared_requirements(tomllib.loads(PYPROJECT.read_text(encoding="utf-8")))
     synthetic = _manifest_lock_mismatches(
         {"click": "99.0.0", "six": "1.17.0"}, {"click": "8.4.1", "six": "1.17.0"}
