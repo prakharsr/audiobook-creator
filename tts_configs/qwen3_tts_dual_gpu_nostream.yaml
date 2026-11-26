@@ -9,6 +9,19 @@
 # Profile validated for the c64 / PROMPTS=512 performance experiments:
 # Stage 0 talker on GPU 0 with S0=64, Stage 1 Code2Wav on GPU 1 with S1=10.
 #
+# What it is IN THIS REPO, as opposed to the high-concurrency profile above that
+# it was forked from: PROBE-ONLY, the streaming half of the 2026-09-22
+# cross-request leak probes, kept so that probe can be re-run. Read it together
+# with the deploy-config audit recorded in
+# docs/prerelease_productionize_implementation_handoff.md: at 0.34.0, and at the
+# 0.32.0 pairing installed here, no code reads `codec_streaming` out of deploy
+# config (the flag lives in the per-request payload), so this file differs from
+# qwen3_tts_dual_gpu.yaml by one key the runner ignores and launches
+# identically to it. It therefore isolates nothing today - the README row says as
+# much and cites that audit. If the key is ever dropped upstream, retire this
+# file with it; tests/test_deploy_profile_defaults.py reddens on purpose if the
+# key is deleted while the probe is still recorded as open.
+#
 # Pinned explicitly so the runner can never move by itself. Plan §6 decision 10 (2026-11-24)
 # ships the 0.34.0 pair on Model Runner V2, in source plan §2g read as removing V1 outright; no
 # 0.34.0 tree remains on this box, so that half is recorded here rather than re-checkable here.
@@ -24,6 +37,9 @@ connectors:
   connector_of_shared_memory:
     name: SharedMemoryConnector
     extra:
+      # Inert as a deploy key at both pairings the audit read (see this file's
+      # header): nothing takes this out of deploy config, the flag that matters
+      # rides in the per-request payload. The line records the probe's shape.
       codec_streaming: false
       connector_get_sleep_s: 0.01
       connector_get_max_wait_first_chunk: 3000

@@ -61,9 +61,16 @@ stages:
     max_num_batched_tokens: 512
     max_model_len: 4096
     devices: "0"
-    # WP2 probe P2 (2026-09-22): PIECEWISE disables stage-0 full cudagraphs so
-    # the talker-MTP per-row generator (seeded from tts_local_seed) stays
-    # enabled and a pinned seed is honored on solo renders.
+    # WP2 probe P2 (2026-09-22). What this stage-0 knob was chosen for, as
+    # measured on the 0.32.0 pairing that run used: PIECEWISE disables stage-0
+    # full cudagraphs, so the talker-MTP per-row generator (seeded from
+    # tts_local_seed) stays enabled and a pinned seed is honored on solo renders.
+    # That premise does NOT carry to the 0.34.0 pair this repo now installs -
+    # this file's header carries that dated reading and the plan reference it
+    # came from, and no 0.34.0 tree is left on this box to re-check it against -
+    # so treat the line below as the probe's recorded shape, not as a standing
+    # claim that PIECEWISE still isolates the seed. Re-derive the experiment
+    # before drawing a seed conclusion from a run launched here.
     compilation_config:
       cudagraph_mode: PIECEWISE
     output_connectors:
