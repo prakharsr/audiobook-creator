@@ -78,7 +78,7 @@ botocore==1.43.29 ; sys_platform == 'linux'
     #   audiobook-creator
     #   boto3
     #   s3transfer
-brotli==1.2.0 ; sys_platform == 'linux'
+brotli==1.2.1 ; sys_platform == 'linux'
     # via
     #   audiobook-creator
     #   gradio
