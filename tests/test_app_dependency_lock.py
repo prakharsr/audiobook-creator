@@ -28,7 +28,8 @@ Cases:
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, named either in the manifest or in the install file, which is what
      keeps the lock portable across GPUs (decision 2).
-  3. The image pins what it builds with    - FROM carries a full X.Y.Z (a variant or codename
+  3. The image pins what it builds with    - the shipped stage's FROM (the last one, the only
+     one whose filesystem becomes the image) carries a full X.Y.Z (a variant or codename
      suffix and an exact `@sha256` digest pin it tighter and are accepted), and the uv layer
      carries a full version at or above MIN_IMAGE_UV_VERSION, so neither the interpreter nor the
      tool that reads the lock moves under the lock - and that tool needs its own floor because
@@ -376,17 +377,25 @@ def _image_install_problems(dockerfile: str) -> list[str]:
 
 
 def _base_python_problems(dockerfile: str) -> list[str]:
-    """The interpreter pin as a problem list. What the check exists for is the patch number: a
-    floating minor tag (`3.12-slim`) means the interpreter - and with it every CPython security
-    fix - changes whenever the base image is rebuilt, so the lock alone stops reproducing the
-    build. Anything that pins the patch *tighter* is accepted rather than reported, because
-    rejecting it would push the image back towards the floating form: that means a `@sha256`
-    digest (the strongest pin available) and a variant or distro-codename suffix
-    (`3.12.16-slim-bookworm`), both of which the previous version of this check turned away
-    while it still let any `3.12.x` through."""
-    base = re.search(r"(?m)^FROM\s+python:([^\s]+)", dockerfile)
-    if base is None:
-        return ["Dockerfile has no `FROM python:...` line to read a pin from"]
+    """The interpreter pin as a problem list, read from the stage the image SHIPS - the last
+    `FROM`, the one whose filesystem is the final image - because a multi-stage build can start
+    from anything and still run on a pinned interpreter. What the check exists for is the patch
+    number: a floating minor tag (`3.12-slim`) means the interpreter - and with it every CPython
+    security fix - changes whenever the base image is rebuilt, so the lock alone stops
+    reproducing the build. Anything that pins the patch *tighter* is accepted rather than
+    reported, because rejecting it would push the image back towards the floating form: that
+    means a `@sha256` digest (the strongest pin available) and a variant or distro-codename
+    suffix (`3.12.16-slim-bookworm`), both of which the previous version of this check turned
+    away while it still let any `3.12.x` through."""
+    bases = re.findall(r"(?m)^FROM\s+([^\s]+)", dockerfile)
+    if not bases:
+        return ["Dockerfile has no `FROM` line to read a base image from"]
+    shipped = bases[-1]
+    if not shipped.startswith("python:"):
+        return [f"Dockerfile's shipped stage is `FROM {shipped}`: no `python:` base there to read "
+                f"an interpreter pin from, so the runbook's pinned-Python claim has no source"]
+    base = re.match(r"python:([^\s]+)", shipped)
+    assert base is not None
     tag, sep, digest = base.group(1).partition("@")
     problems: list[str] = []
     if not re.fullmatch(r"3\.12\.\d+(?:[-._][A-Za-z0-9._-]+)*", tag):
@@ -415,13 +424,19 @@ def case_image_pins_its_python_patch() -> None:
         ("FROM python:3.12.16-slim-bookworm\n", False),
         ("FROM python:3.12.16-alpine3.22\n", False),
         ("FROM python:3.12-slim-bookworm\n", True),
+        # A multi-stage image ships the LAST stage, so that is the interpreter whose patch
+        # matters: a floating builder base is not what runs, and a floating final base is.
+        ("FROM python:3.11-slim AS builder\nFROM python:3.12.16-slim\n", False),
+        ("FROM node:20 AS ui\nFROM python:3.12.16-slim\n", False),
+        ("FROM python:3.12.16-slim\nFROM python:3.11-slim\n", True),
     ):
         reported = bool(_base_python_problems(text))
         if reported != must_report:
             raise AssertionError(
                 f"the base-image check reads `{text.strip()}` as "
                 f"{'a problem' if reported else 'clean'}, but the rule is: a full patch number "
-                f"required, and anything that pins it tighter - a variant or codename suffix, "
+                f"required of the stage the image ships (the last FROM), and anything that pins "
+                f"it tighter - a variant or codename suffix, "
                 f"or an exact `@sha256:<64 hex>` digest - accepted")
     problems = _base_python_problems(dockerfile)
     if problems:
