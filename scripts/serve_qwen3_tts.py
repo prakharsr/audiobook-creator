@@ -56,13 +56,18 @@ DEFAULT_PROFILE = "tts_configs/qwen3_tts_dual_gpu.yaml"
 # The serving-stack pairing this repo tells an operator to install, and its one tracked home.
 # Neither name is a dependency of the app: the image installs neither of them, which is what keeps
 # the app lock portable across GPUs (case 2 of tests/test_app_dependency_lock.py). This is the
-# install matrix for the box that SERVES the TTS, and the two names move together because each
-# vllm-omni release pins the vllm core of the same number - a half-bump boots the two stages on
-# runners that disagree. That guard reads this constant, requires it to hold an exact pin for both
-# names, forbids a hardcoded serving version anywhere else in this file, and requires the README
-# install block to name exactly these pins; the usage text and the install hint below are built
-# from it so neither can go stale on its own. What a box actually has installed is that
-# environment's own package metadata, never this constant.
+# install matrix for the box that SERVES the TTS, and the two names have to be moved together
+# because nothing downstream holds them together: vllm-omni declares no vllm requirement of its own
+# (read 2026-11-27 from the upstream clone at 224152566, the commit this box source-builds - its
+# setup.py loads dynamic dependencies from requirements/<device>.txt and no such file names vllm;
+# the published 0.34.0 wheel's METADATA was not fetched here), so installing one alone pulls
+# whatever core is newest, and upstream's own install pages at that clone name two different cores.
+# Equal numbers are this repo's convention to follow, not a constraint an installer enforces, and a
+# half-bump boots the two stages on runners that disagree. That guard reads this constant, requires
+# it to hold an exact pin for both names, forbids a hardcoded serving version anywhere else in this
+# file, and requires the README install block to name exactly these pins; the usage text and the
+# install hint below are built from it so neither can go stale on its own. What a box actually has
+# installed is that environment's own package metadata, never this constant.
 SERVING_STACK_PINS = {"vllm": "0.34.0", "vllm-omni": "0.34.0"}
 SERVING_STACK_INSTALL = "pip install " + " ".join(
     f'"{name}=={pin}"' for name, pin in SERVING_STACK_PINS.items())
