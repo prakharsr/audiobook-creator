@@ -147,8 +147,12 @@ def _apply_overrides(config):
     util_stage1 = _env_float("QWEN3_TTS_GPU_MEMORY_UTIL_STAGE1")
     # Per-stage concurrency. Stage 0 (Talker) MUST stay at or below its KV
     # concurrency -- vLLM's "Maximum concurrency for <max_model_len> tokens" line
-    # at boot -- or the engine preempts (harmless since v0.28: the talker resumes
-    # cleanly); stage 1 (Code2Wav) is tuned independently. The deprecated combined
+    # at boot -- or the engine preempts, which is wasted scheduler churn; upstream
+    # fixed the talker's preempt-resume crash in v0.28, so from there on preemption
+    # is harmless rather than fatal -- but that was observed on an earlier pairing
+    # and never at the one recorded above, so at this pairing it is upstream's
+    # history, not something this repo has booted. Stage 1 (Code2Wav) is tuned
+    # independently. The deprecated combined
     # QWEN3_TTS_MAX_NUM_SEQS still sets both stages for older .env files, but a
     # per-stage knob takes precedence over it for its stage.
     seqs_stage0 = _env_int("QWEN3_TTS_MAX_NUM_SEQS_STAGE0")

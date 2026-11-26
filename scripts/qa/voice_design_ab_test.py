@@ -20,11 +20,15 @@ model at the male-child register:
     (needed to trust reproducibility of any good render).
 
 Confound control: renders are STRICTLY SEQUENTIAL (one request in flight at a
-time). The vllm-omni codes.ref cross-request timbre leak was fixed once
-already and its v0.28 re-verification is pending, so batching is deliberately
-excluded from this experiment - if sequential renders of the current
-instruction come out male, the production flip is likely a batching/serving
-artifact, not the prompt.
+time), so a flip in this arm can only come from the instruction, not from the
+server batching. The version this restriction used to wait on (v0.28) is stale:
+the cross-request timbre-leak question closed on 2026-10-03, under that date's
+voice-design prompt, at concurrency 20 with zero gender flips; and the clip stage
+was locked to c=1 in code on 2026-10-04 after a c=23 app-flow render flipped both
+ways, so sequential is now what the shipped clip stage does, not merely what this
+harness chooses. Nothing in this repo has booted at the pairing recorded in
+SERVING_STACK_PINS (scripts/serve_qwen3_tts.py), so this stays the sequential arm
+and the by-ear listen stays the only pass criterion.
 
 Usage (repo root, two terminals)
 --------------------------------
@@ -650,8 +654,9 @@ async def main() -> None:
         print(f"\n  FAILED ({len(failed)}): " + ", ".join(f"{r['label']}({r['error'][:80]})" for r in failed))
     print(f"\nManifest: {manifest_path}")
     print("Interpretation:")
-    print("  - current 10/10 male (sequential)  -> the production girl-clip was likely a")
-    print("    batching/serving artifact (v0.28 codes.ref re-check still pending), not the prompt.")
+    print("  - current 10/10 male (sequential)  -> the production girl-clip was not the")
+    print("    instruction: this arm is sequential, and the shipped clip stage renders at c=1")
+    print("    by code lock (2026-10-04), so a batch-path render is not what the app does.")
     print("  - current mixed male/female        -> the VoiceDesign model is unstable on")
     print("    male-child voices with this instruction; see which variants hold male.")
     print("  - even v1_minimal/v2_short_boy female -> not the prompt text; the model fails")

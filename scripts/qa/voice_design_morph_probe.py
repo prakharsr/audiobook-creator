@@ -21,19 +21,27 @@ ref-clip run. This probe tests the batched-decode path directly:
 Judgement is BY-EAR first: the batch renders of the subject must sound like
 the solo renders (same boy). A gender/timbre drift is a morph. F0 median is
 an advisory signal only (the dedalus diggle false positive: F0 flags alone are
-not evidence). Byte hashes across phases are NOT a valid comparator: under
-the current stage-0 FULL cudagraph config the per-request seed is not honored
-(WP1 root cause: vllm-omni qwen3_tts_talker.py:332-354, TODO #4923), so every
-render is an independent draw even at an identical seed.
+not evidence). Byte hashes across phases are NOT a valid comparator: the
+per-request seed is not honoured on the batched stage-0 path, so every render is
+an independent draw even at an identical seed. That was measured 2026-09-22 on the
+then-installed 0.32.0-era pair (upstream TODO #4923); at the pairing recorded in
+SERVING_STACK_PINS (scripts/serve_qwen3_tts.py) it has to be re-measured rather
+than assumed, because 0.34.0 removed Model Runner V1, draws the per-row uniforms
+outside the graph, and force-dispatches the batched MTP step in FULL cudagraphs -
+neither the old file:line nor the old "a PIECEWISE profile restores it" reading
+transfers to it.
 
-Interpretation:
-  - subject morphs in the batch -> a cross-request timbre leak on omni main.
-    The #4373 codes.ref fix is present in code, so a morph means a NEWER leak
-    path (prime suspect: code_predictor prefix graphs — see
-    code_predictor_prefix_graphs in tts_configs/qwen3_tts_dual_gpu.yaml).
-  - no morph -> the production 400 Hz clip was a sampling tail (temp 0.9) or
-    a stale-stack artifact; the ref-clip flow is safe at the tested
-    concurrency, subject to the re-listen gate.
+Interpretation (re-read 2026-11-27):
+  - subject morphs in the batch -> a NEW leak path. The codes.ref cross-request
+    leak (#4373) is in the pinned pairing's source, and the 2026-09/10
+    investigation cleared the batch path at c=3 and c=20 under that date's prompt,
+    so a morph here is not the finding that investigation closed (prime suspect:
+    code_predictor prefix graphs — see code_predictor_prefix_graphs in
+    tts_configs/qwen3_tts_dual_gpu.yaml).
+  - no morph -> matches the 2026-10-03 and 2026-10-04 readings. It does not clear
+    the render: the clip stage ships at c=1 by code lock, while the per-line
+    render still runs at the app's batch concurrency, and that exposure is closed
+    by the whole-book listen, not by this probe.
 Also check the partners' F0 in the manifest: a partner drifting toward the
 subject's voice is the same leak in the other direction.
 
@@ -324,8 +332,9 @@ async def main() -> None:
             "effective_config": _effective_config(),
             "judgement": ("by-ear is ground truth (batch subject must sound like solo subject); "
                           "F0 median advisory only; cross-phase byte hashes invalid — the seed is "
-                          "not honored under stage-0 full cudagraphs (qwen3_tts_talker.py:332-354, "
-                          "TODO #4923), so identical seeds are still independent draws"),
+                          "not honored on the batched stage-0 path, so identical seeds are still "
+                          "independent draws (measured 2026-09-22 on the 0.32.0-era pair; "
+                          "re-measure at the stack_versions recorded above)"),
         },
         "round_stats": round_stats,
         "clips": clips,
