@@ -1344,10 +1344,34 @@ def _has_dunder_main_driver(node: ast.stmt) -> bool:
     `if __name__ == "__main__" and len(sys.argv) > 1:` - has a `BoolOp` test rather than a
     `Compare`, and reading only the bare comparison classifies that guard as a helper module, so
     the file silently loses its step and the job still reports green. That is the exact failure
-    this classifier exists to prevent, arriving through the most ordinary way to write a driver.
+    this classifier exists to prevent. Which statements count as module level is decided by
+    `_driver_candidate_statements`, not here.
     """
     return isinstance(node, ast.If) and any(
         _is_dunder_main_compare(child) for child in ast.walk(node.test))
+
+
+def _driver_candidate_statements(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements that can hold this module's driver: the module-level ones, plus the two
+    containers a driver legitimately sits inside.
+
+    An `elif` arm is stored as a nested `If` in the previous arm's `orelse`, and a driver wrapped
+    in a module-level `try:` (the ordinary way to make a guard's imports optional) is one level
+    below `tree.body`. Reading only `tree.body` calls both spellings helper modules, so the guard
+    loses its step and the job still reports green. A nested `if` inside a plain `if` or loop body
+    is deliberately not opened: a driver that only runs under an outer condition is not the
+    module's entry point.
+    """
+    out: list[ast.stmt] = []
+    for stmt in body:
+        out.append(stmt)
+        if isinstance(stmt, ast.If):
+            out.extend(_driver_candidate_statements(stmt.orelse))
+        elif isinstance(stmt, ast.Try):
+            for handler in stmt.handlers:
+                out.extend(_driver_candidate_statements(handler.body))
+            out.extend(_driver_candidate_statements(stmt.body))
+    return out
 
 
 def _tracked_guard_paths(paths: list[str], root: Path = REPO_ROOT) -> list[str]:
@@ -1369,7 +1393,8 @@ def _tracked_guard_paths(paths: list[str], root: Path = REPO_ROOT) -> list[str]:
                 f"{path} is tracked under tests/ but could not be parsed to decide whether it is "
                 f"a guard ({exc}): a file the check cannot read is a file whose coverage is "
                 f"unknown, so it fails here rather than being silently skipped")
-        if any(_has_dunder_main_driver(node) for node in tree.body):
+        if any(_has_dunder_main_driver(node)
+               for node in _driver_candidate_statements(tree.body)):
             guards.append(path)
     return sorted(guards)
 
@@ -1451,13 +1476,25 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         (shape_root / "tests" / "test_compound_driver.py").write_text(
             'import sys\n\n\nif __name__ == "__main__" and len(sys.argv) > 1:\n    main()\n',
             encoding="utf-8")
+        # Two more driver spellings that are ordinary Python and that a walk of the top-level
+        # statements alone misses: `elif` lands in the enclosing `If`'s `orelse`, and a driver
+        # wrapped in a module-level `try:` sits one level down. Both classify as helpers under
+        # that walk, so the guard loses its step and the job still reports green.
+        (shape_root / "tests" / "test_elif_driver.py").write_text(
+            "import sys\n\nif len(sys.argv) > 99:\n    print('unused')\nelif __name__ == "
+            '"__main__":\n    main()\n', encoding="utf-8")
+        (shape_root / "tests" / "test_try_driver.py").write_text(
+            'try:\n    if __name__ == "__main__":\n        main()\nexcept ImportError:\n'
+            "    pass\n", encoding="utf-8")
         (shape_root / "tests" / "shared_helper.py").write_text(
             "def helper() -> int:\n    return 1\n", encoding="utf-8")
         (shape_root / "tests" / "notes.txt").write_text("prose\n", encoding="utf-8")
         sample = ["tests/test_driver.py", "tests/test_compound_driver.py",
+                  "tests/test_elif_driver.py", "tests/test_try_driver.py",
                   "tests/shared_helper.py", "tests/notes.txt"]
         classified = _tracked_guard_paths(sample, shape_root)
-        if classified != ["tests/test_compound_driver.py", "tests/test_driver.py"]:
+        if classified != ["tests/test_compound_driver.py", "tests/test_driver.py",
+                          "tests/test_elif_driver.py", "tests/test_try_driver.py"]:
             raise AssertionError(
                 f"the guard classifier picked {classified} out of {sample}; it must pick every file "
                 f"whose module-level `if` test holds a `__name__ == \"__main__\"` comparison - bare "
