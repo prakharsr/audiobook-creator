@@ -226,30 +226,47 @@ PREVIOUS_SED_PROGRAM = (
 # A prefix list that dropped TTS_ and LLM_ - what case 2 must catch.
 NARROWER_GREP_PATTERN = "^(QWEN3_TTS|VOICE_DESIGN_)"
 
-# A runbook in which only step 2 states the PATH requirement: exactly the shape that shipped
-# until 2026-11-09, when the step-5 boot inherited it from a sentence inside step 2's comment.
-BOOT_FIXTURE_STEP5_UNSTATED = '''
-# 2. boot the VoiceDesign role - the venv must be on PATH: the wrapper ends in os.execvp("vllm", ...)
+# A runbook in which only step 2's command carries the PATH prefix: the shape where the step-5 boot
+# still depends on a shell the operator set up earlier, which is what shipped until 2026-11-09 (step 5
+# inherited the requirement from a sentence in step 2's comment) and what the case must still refuse.
+# Neither step's comment is what decides: step 5's comment outright DENIES the requirement, so the
+# failure it produces can only come from its own command line.
+BOOT_FIXTURE_STEP5_UNPREFIXED = '''
 ```
-.venv/bin/python scripts/serve_qwen3_tts.py voicedesign
+# 2. boot the VoiceDesign role - the wrapper ends in os.execvp("vllm", ...)
+PATH="$PWD/.venv/bin:$PATH" .venv/bin/python scripts/serve_qwen3_tts.py voicedesign
 ```
-# 5. stop the VoiceDesign server, boot the base role
 ```
+# 5. stop the VoiceDesign server, boot the base role - this one needs no PATH at all
 .venv/bin/python scripts/serve_qwen3_tts.py base
 ```
 '''
 
-# A wrapper that execs an absolute path: then the PATH notes are the stale thing, and the boot case
-# has stopped measuring the runbook. The control below insists the runner is told so.
+# A wrapper that execs an absolute path: then the PATH prefixes are the stale thing, and the boot
+# case has stopped measuring the runbook. The control below insists the runner is told so.
 WRAPPER_WITHOUT_EXECVP = 'def serve(argv):\n    os.execv("/opt/vllm/bin/vllm", argv)\n'
 
-BOOT_FIXTURE_BOTH_STATED = '''
-# 2. boot the VoiceDesign role - the venv must be on PATH: the wrapper ends in os.execvp("vllm", ...)
+BOOT_FIXTURE_BOTH_PREFIXED = '''
 ```
+# 2. boot the VoiceDesign role - the wrapper ends in os.execvp("vllm", ...)
+PATH="$PWD/.venv/bin:$PATH" .venv/bin/python scripts/serve_qwen3_tts.py voicedesign
+```
+```
+# 5. stop the VoiceDesign server, boot the base role
+PATH="$PWD/.venv/bin:$PATH" .venv/bin/python scripts/serve_qwen3_tts.py base
+```
+'''
+
+# A comment-only runbook: both steps state the requirement in prose, exactly as the runbook did
+# until 2026-11-28, and neither command carries it. The pre-fix claim 3 passed this - its needle
+# was `PATH|activate|venv/bin on` over the whole region, so the prose was the subject. It fails now.
+BOOT_FIXTURE_NOTE_ONLY = '''
+```
+# 2. boot the VoiceDesign role - activate the venv or put .venv/bin on PATH first
 .venv/bin/python scripts/serve_qwen3_tts.py voicedesign
 ```
-# 5. stop the VoiceDesign server, boot the base role - same venv-on-PATH requirement
 ```
+# 5. stop the VoiceDesign server, boot the base role - same venv-on-PATH requirement as step 2
 .venv/bin/python scripts/serve_qwen3_tts.py base
 ```
 '''
@@ -532,29 +549,63 @@ def _boot_region(text: str, marker_pattern: str) -> str:
 
 SKIPPED = "not applicable"
 
+# The PATH prefix a boot command has to carry: an assignment whose FIRST entry is the venv's bin
+# directory. Double quotes are what make `$PWD` and `$PATH` expand, so a single-quoted prefix is a
+# broken line this needle must not wave through, and an unquoted one is legal. The venv has to lead:
+# an older `vllm` sitting earlier on PATH wins the execvp lookup and boots a different engine than
+# the profile pins, which is the failure the runbook exists to catch rather than cause.
+BOOT_PATH_PREFIX_RE = re.compile(r'\A(?:env )?PATH=(?:"[^":]*\.venv/bin:|[^"\'$:]*\.venv/bin:)')
+# The prefix the live runbook ships on both boot lines, quoted here so a control can strip it and
+# put it back without retyping it: the venv's bin dir first, then whatever the shell already had.
+BOOT_COMMAND_PREFIX = 'PATH="$PWD/.venv/bin:$PATH"'
+
+
+def boot_commands(region: str) -> list[str]:
+    """The commands in one boot step's region that boot the TTS server.
+
+    Comment lines are dropped by `_shell_commands`, which is what makes this the step's own lines:
+    a sentence in this block, in a later block, or in the same comment can no longer answer for a
+    command that does not carry the requirement itself."""
+    return [c for c in _shell_commands(region) if "serve_qwen3_tts.py" in c]
+
 
 def check_boot_steps_state_the_path(text: str, wrapper: str | None = None) -> str | None:
-    """The serve wrapper replaces itself with a PATH lookup for `vllm`, so the block's
-    .venv/bin/python form only boots if .venv/bin is already on PATH. Each boot step has to say
-    so in its own comment: a reader at the box is on that step, not on the one before it. If the
-    wrapper ever execs an absolute path instead, the note is stale and must go - and the case
-    returns SKIPPED rather than ok, because then it measured nothing about the runbook."""
+    """Every boot command the runbook ships puts `.venv/bin` first on PATH in the line itself.
+
+    The serve wrapper replaces itself with a PATH lookup for `vllm`, so a bare `.venv/bin/python`
+    line typed in a shell that never activated the venv dies on "vllm executable not found on
+    PATH", a message that blames the install rather than the missing entry - and the operator is
+    standing at that step, pasting that line, with the note several steps behind them. A prefix on
+    the command makes the paste self-contained, so the requirement is checked on the command and
+    not on a comment: the needle is an assignment, which no sentence can satisfy - not one that
+    states the need, not one that denies it, not an unrelated mention of `PATH` three lines later
+    (all three measured 2026-11-27 against the old `PATH|activate|venv/bin on` needle, which read
+    each of them as the assertion). If the wrapper ever execs an absolute path instead, the
+    prefixes are what go stale - and the case returns SKIPPED rather than ok, because it has then
+    stopped measuring the runbook."""
     wrapper = SERVE_WRAPPER.read_text(encoding="utf-8") if wrapper is None else wrapper
     if 'os.execvp("vllm"' not in wrapper and "os.execvp('vllm'" not in wrapper:
-        return SKIPPED  # the wrapper no longer needs a PATH-resolved vllm: the notes are what is stale
+        return SKIPPED  # the wrapper no longer needs a PATH-resolved vllm: the prefixes are what go stale
     for label, marker in (
         ("step 2 (VoiceDesign boot)", r"# 2\..*boot the VoiceDesign role"),
         ("step 5 (base-role boot)", r"# 5\..*base role"),
     ):
         region = _boot_region(text, marker)
-        if not re.search(r"\bPATH\b|activate|venv/bin on", region):
+        boots = boot_commands(region)
+        if not boots:
             raise AssertionError(
-                f"the runbook's {label} boots with .venv/bin/python without saying in its own "
-                f"comment that {SERVE_WRAPPER.relative_to(REPO_ROOT)} ends in "
-                'os.execvp("vllm", ...): without the venv on PATH that step dies on '
-                "'vllm executable not found on PATH', whose message points at reinstalling, not "
-                "at activating - and the reader is standing at this step, not the one before it"
-            )
+                f"the runbook's {label} region holds no command that runs "
+                f"{SERVE_WRAPPER.relative_to(REPO_ROOT)}, so the boot this claim covers is no "
+                "longer where the claim looks (a step heading that has drifted outside its fence "
+                "used to widen the search into the next 1200 characters of prose and answer green)")
+        unprefixed = [c for c in boots if not BOOT_PATH_PREFIX_RE.match(c)]
+        if unprefixed:
+            raise AssertionError(
+                f"the runbook's {label} boots with {unprefixed[0]!r}: "
+                f"{SERVE_WRAPPER.relative_to(REPO_ROOT)} ends in os.execvp(\"vllm\", ...), so a "
+                "boot line that does not put .venv/bin first on PATH dies on 'vllm executable not "
+                "found on PATH', whose message points at reinstalling rather than at the missing "
+                "entry, and a GPU boot is what that costs")
     return None
 
 
@@ -911,9 +962,10 @@ def control_snapshot_filters_never_pair_two_commands() -> None:
 
 
 def control_boot_guard_reports_a_skip_not_an_ok() -> None:
-    """A wrapper that execs an absolute path makes the PATH notes irrelevant - and then the boot case
-    has measured nothing, so it must report SKIPPED, which the runner shows separately, not `ok`."""
-    outcome = check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNSTATED, WRAPPER_WITHOUT_EXECVP)
+    """A wrapper that execs an absolute path makes the PATH prefixes irrelevant - and then the boot
+    case has measured nothing, so it must report SKIPPED, which the runner shows separately,
+    not `ok`."""
+    outcome = check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNPREFIXED, WRAPPER_WITHOUT_EXECVP)
     if outcome != SKIPPED:
         raise AssertionError(
             f"with a wrapper that does not exec a PATH-resolved vllm the boot case returned "
@@ -921,18 +973,64 @@ def control_boot_guard_reports_a_skip_not_an_ok() -> None:
         )
 
 
-def control_step5_without_the_note() -> None:
+def control_step5_without_the_prefix() -> None:
     _expect_fail(
-        lambda: check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNSTATED),
-        "a runbook where only step 2 states the PATH requirement",
+        lambda: check_boot_steps_state_the_path(BOOT_FIXTURE_STEP5_UNPREFIXED),
+        "a runbook where only step 2's command carries the PATH prefix",
     )
     try:
-        check_boot_steps_state_the_path(BOOT_FIXTURE_BOTH_STATED)
+        check_boot_steps_state_the_path(BOOT_FIXTURE_BOTH_PREFIXED)
     except AssertionError as exc:
         raise AssertionError(
-            "the boot guard fails even when both steps state the PATH requirement, so it is "
+            "the boot guard fails even when both boot commands carry the PATH prefix, so it is "
             f"looking for something else: {exc}"
         )
+
+
+def control_boot_note_cannot_answer_for_the_command() -> None:
+    """Prose is no longer what claim 3 reads, in both directions.
+
+    Three documents, each measured 2026-11-28 against the case as it stood until then - a needle of
+    `PATH|activate|venv/bin on` over the step's region, which every one of them satisfied: the live
+    runbook with the prefix stripped from BOTH boot commands while every comment keeps its
+    venv-on-PATH sentence; a runbook whose two comments state the requirement in prose and whose
+    commands carry nothing (the shape the runbook itself shipped); and a comment that DENIES the
+    requirement over a command that lacks the prefix, which is the same prose read the other way and
+    is what `BOOT_FIXTURE_STEP5_UNPREFIXED` spells. All three must redden. The fourth check runs the
+    other way - the live document with every `PATH` word in a comment rewritten - and must still
+    pass, because the commands are what carry the requirement now and no amount of comment editing
+    may be what turns this case green."""
+    text = _handoff_text()
+    prefix_on_both = f'{BOOT_COMMAND_PREFIX} .venv/bin/python scripts/serve_qwen3_tts.py'
+    stripped = text.replace(prefix_on_both, ".venv/bin/python scripts/serve_qwen3_tts.py")
+    removed = text.count(prefix_on_both)
+    if removed != 2:
+        raise AssertionError(
+            f"this control expects the PATH prefix on exactly both boot commands and found "
+            f"{removed}, so it can no longer build the stripped document and must be re-pointed "
+            "rather than left comparing nothing")
+    _expect_fail(
+        lambda: check_boot_steps_state_the_path(stripped),
+        "both boot commands stripped of their PATH prefix while the comments still describe it",
+    )
+    _expect_fail(
+        lambda: check_boot_steps_state_the_path(BOOT_FIXTURE_NOTE_ONLY),
+        "a runbook whose two comments state the PATH requirement - in the assertion form and, with "
+        "the same words, in the denial form - and whose commands carry nothing",
+    )
+    prose_free = "\n".join(
+        line.replace("PATH", "the search path") if line.lstrip().startswith("#") else line
+        for line in text.splitlines())
+    if prose_free == text:
+        raise AssertionError(
+            "no comment line in the runbook mentions PATH, so the comment-free document this check "
+            "needs was never built")
+    try:
+        check_boot_steps_state_the_path(prose_free)
+    except AssertionError as exc:
+        raise AssertionError(
+            "renaming PATH inside the comments alone reddens the boot case, so a sentence is still "
+            f"what the case reads: {exc}")
 
 
 def control_doc_pointer_case_refuses_an_injected_pointer() -> None:
@@ -1002,7 +1100,10 @@ CONTROLS = [
      control_credential_only_snapshot_step_is_accepted),
     ("control: a filter added inside the live fence is read as its own command",
      control_snapshot_filters_never_pair_two_commands),
-    ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
+    ("control: step 5 whose boot command lacks the PATH prefix is rejected",
+     control_step5_without_the_prefix),
+    ("control: a PATH sentence in a comment cannot answer for a boot command",
+     control_boot_note_cannot_answer_for_the_command),
     ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
     ("control: an injected doc pointer or a doc-line phrase is rejected", control_doc_pointer_case_refuses_an_injected_pointer),
 ]
