@@ -306,14 +306,25 @@ def case_piecewise_profile_isolates_one_variable() -> None:
 
     # The rule on documents the six shipped files cannot show: the probe moves the leaf to the
     # value it was built for, holds its base's effective setting instead, or loses the leaf.
+    # Each control names its own variable and tested value, because the rule is type-sensitive and
+    # only a boolean can show it. The shipped files hold real booleans wherever a probe needs one, so
+    # `_probe_value_problem`'s type test - YAML reads `0` and `false` as equal, and a probe whose
+    # boolean leaf became the number `0` would launch an engine configured by a number rather than by
+    # the boolean its own name records - fires on none of them, and a control is the only place it can
+    # be seen biting.
     value_controls = {
-        "moves the leaf to the tested value": ({PIECEWISE_VARIABLE: "PIECEWISE"}, None),
+        "moves the leaf to the tested value": (
+            PIECEWISE_VARIABLE, "PIECEWISE", {PIECEWISE_VARIABLE: "PIECEWISE"}, None),
         "differs from the base but holds the base's default": (
-            {PIECEWISE_VARIABLE: "FULL_AND_PIECEWISE"}, "holds 'FULL_AND_PIECEWISE', not 'PIECEWISE'"),
-        "leaf deleted": ({}, f"{PIECEWISE_VARIABLE} is absent from the probe"),
+            PIECEWISE_VARIABLE, "PIECEWISE", {PIECEWISE_VARIABLE: "FULL_AND_PIECEWISE"},
+            "holds 'FULL_AND_PIECEWISE', not 'PIECEWISE'"),
+        "leaf deleted": (
+            PIECEWISE_VARIABLE, "PIECEWISE", {}, f"{PIECEWISE_VARIABLE} is absent from the probe"),
+        "boolean leaf written as the number 0": (
+            PREFIX_GRAPHS_VARIABLE, False, {PREFIX_GRAPHS_VARIABLE: 0}, "holds 0, not False"),
     }
-    for label, (variant, expected_problem) in value_controls.items():
-        found = _probe_value_problem(variant, PIECEWISE_VARIABLE, "PIECEWISE")
+    for label, (variable, expected, variant, expected_problem) in value_controls.items():
+        found = _probe_value_problem(variant, variable, expected)
         if found != expected_problem:
             raise AssertionError(
                 f"synthetic control {label!r}: expected {expected_problem!r}, got {found!r}. A rule "
