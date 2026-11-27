@@ -18,9 +18,14 @@ cases, and rewording one heading reddened two more, on a document whose text mov
 The same day the extraction lost its last sentence needle: step 0 used to be found by the words
 "capture the live .env" and searched forward from there with no bound, which both reddened the
 two step-0 cases when that comment was reworded and read a filter assembled from two different
-command blocks when the block itself changed; step 0 is now found by the command it runs, inside
-its own fence, and `control_step0_filters_cannot_pair_two_blocks` and
-`control_extraction_survives_a_reworded_comment_line` hold both properties. A test speaks for the
+command blocks when the block itself changed. Step 0 is now found by the command it runs - one
+command carrying its own `grep -E`, its own `sed -E` and a write to the snapshot file - after
+backslash continuations are folded, so neither a neighbouring fence nor a neighbouring step in the
+SAME fence can lend it a half. Three controls hold the three ways that went wrong:
+`control_step0_filters_cannot_pair_two_blocks` (halves from two fences),
+`control_snapshot_filters_never_pair_two_commands` (halves from two commands in one fence - the
+live snapshot fence holds steps 0, 1, 1c and 2, so fence-bounding alone left that open, measured
+2026-11-27) and `control_extraction_survives_a_reworded_comment_line`. A test speaks for the
 shipped system - behaviour, config, prompts, and the command blocks an operator actually types -
 and a needle sentence turns every later edit of that text into a red run nobody broke. The number
 of cases in this file is likewise no longer a test subject: that count lived in prose, and the
@@ -217,22 +222,63 @@ def _fenced_blocks(text: str) -> list[str]:
 
 
 def snapshot_filter_blocks(text: str) -> list[str]:
-    """The fenced blocks that snapshot `.env`: each writes SNAPSHOT_TARGET and carries both a
-    `grep -E` and a `sed -E`. Found by the command it runs and bounded by its own fence.
+    """The fenced blocks that write SNAPSHOT_TARGET: the fences a snapshot step can sit in.
 
-    It used to be found by a sentence of its own comment, searched forward from there with no
-    bound. Measured on 2026-11-27, on doctored copies of the runbook, two wrong answers came out
-    of that: with step 0's `sed` line replaced by a plain `tee`, the search paired step 0's grep
-    with the next block's sed and returned a pipeline the runbook tells nobody to run - and the
-    cases then asserted about that fiction and passed; and rewording the comment sentence alone,
-    with the command text untouched, reddened the two step-0 cases."""
-    return [body for body in _fenced_blocks(text)
-            if SNAPSHOT_TARGET in body and "grep -E '" in body and "sed -E '" in body]
+    Membership is decided per *command*, not per fence (`snapshot_filter_commands`), because a
+    runbook fence holds several steps - the live snapshot fence carries steps 0, 1, 1c and 2 - so a
+    fence that names the target says only where to look, not which command is the filter. The
+    controls splice doctored steps into one of these fences, which is what they are for.
+
+    The fence used to be the unit of extraction, and before that a sentence of step 0's own comment
+    was, searched forward from there with no bound. Both were measured wrong on 2026-11-27, on
+    doctored copies of the runbook: with step 0's `sed` line removed, the unbounded search paired
+    step 0's grep with the next block's sed and returned a pipeline the runbook tells nobody to run
+    (and the cases then asserted about that fiction and passed); rewording the comment sentence
+    alone, commands untouched, reddened both step-0 cases; and the fence-level reader that replaced
+    it still took the first `grep -E` and the first `sed -E` of a whole fence, which inside a
+    four-step fence are again halves of two different commands."""
+    return [body for body in _fenced_blocks(text) if SNAPSHOT_TARGET in body]
 
 
-def _filters_of(body: str) -> tuple[str, str] | None:
-    grep_match = re.search(r"grep -E '([^']+)'", body)
-    sed_match = re.search(r"sed -E '([^']+)'", body)
+def _shell_commands(body: str) -> list[str]:
+    """The fenced block's shell commands, each backslash continuation folded onto the line it
+    continues, comment and blank lines dropped.
+
+    Folding is what makes the reader see what the operator pastes: step 0's filter is three physical
+    lines and one pipeline. Comments are dropped because they are the runbook's prose - they move
+    every cycle, and a name mentioned in one must not make an unrelated command look like a
+    snapshot step."""
+    commands: list[str] = []
+    pending: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.endswith("\\"):
+            pending.append(stripped[:-1].rstrip())
+            continue
+        pending.append(stripped)
+        commands.append(" ".join(pending))
+        pending = []
+    if pending:                      # a block that ends mid-continuation
+        commands.append(" ".join(pending))
+    return commands
+
+
+def snapshot_filter_commands(text: str) -> list[str]:
+    """Every command the runbook ships that snapshots `.env`: one command carrying its own
+    `grep -E`, its own `sed -E` and a write to SNAPSHOT_TARGET.
+
+    One command is the unit because one command is what the operator runs: a filter assembled from
+    one command's grep and another's sed is a filter the runbook ships nowhere, and the two step-0
+    cases would assert about it as if it were real."""
+    return [command for body in _fenced_blocks(text) for command in _shell_commands(body)
+            if SNAPSHOT_TARGET in command and "grep -E '" in command and "sed -E '" in command]
+
+
+def _filters_of(command: str) -> tuple[str, str] | None:
+    grep_match = re.search(r"grep -E '([^']+)'", command)
+    sed_match = re.search(r"sed -E '([^']+)'", command)
     if grep_match is None or sed_match is None:
         return None
     return grep_match.group(1), sed_match.group(1)
@@ -240,19 +286,20 @@ def _filters_of(body: str) -> tuple[str, str] | None:
 
 def snapshot_filters(text: str) -> list[tuple[str, str]]:
     """Every snapshot filter the runbook tells the operator to run, as (grep -E, sed -E) pairs."""
-    pairs = [pair for body in snapshot_filter_blocks(text) if (pair := _filters_of(body))]
+    pairs = [pair for command in snapshot_filter_commands(text) if (pair := _filters_of(command))]
     if not pairs:
         raise AssertionError(
-            f"{HANDOFF.relative_to(REPO_ROOT)} holds no fenced block that greps .env, redacts it "
-            f"and tees it into {SNAPSHOT_TARGET}, so the runbook no longer records how the live "
-            "knobs reach a session that cannot read .env")
+            f"{HANDOFF.relative_to(REPO_ROOT)} holds no command that greps .env, redacts it and "
+            f"tees it into {SNAPSHOT_TARGET}, so the runbook no longer records how the live knobs "
+            "reach a session that cannot read .env")
     return pairs
 
 
 def step0_filters(text: str) -> tuple[str, str]:
-    """The provenance snapshot's filters: the first snapshot block in the document, which is step 0
-    because the runbook numbers its steps in document order. A later step may deliberately snapshot
-    a narrower set of names, so this one alone is held to naming every knob."""
+    """The provenance snapshot's filters: the first snapshot command in the document, which is step
+    0 because the runbook numbers its steps in document order - no sentence of comment is read to
+    decide it. A later step may deliberately snapshot a narrower set of names, so this one alone is
+    held to naming every knob."""
     return snapshot_filters(text)[0]
 
 
@@ -471,14 +518,36 @@ def check_no_doc_pointers(text: str) -> None:
             )
 
 
+def check_every_snapshot_filter_is_checked(text: str) -> None:
+    """Run the redaction check over every snapshot filter the runbook ships, each over the names its
+    OWN grep selects.
+
+    Every filter, not just step 0's: whichever prefix list a snapshot step chooses, the file it
+    writes sits outside the sandbox's read deny and is read back by later sessions, so no step may
+    print a credential's value into it. Each filter is run against a fixture the filter itself
+    builds (`fixture_from_env_sample`), so which half of the check has teeth is the document's
+    choice: a credential in its list buys the leakage half, a non-credential name buys the keeping
+    half. A step that snapshots credentials only - the shape of "check that no key-shaped value
+    reached the log" - therefore earns a leakage check and no keeping check, which is honest: it
+    carries no knob to keep. What it may not be is empty. Without the floor below a filter that
+    matches no name `.env_sample` defines runs both assertions over empty lists and prints ok;
+    measured on 2026-11-27, appending such a step left this case green, and so did a document whose
+    ONLY snapshot filter named two credentials and no knob. Step 0's own filter is held to both
+    halves by claim 4 (`check_fixture_is_the_repos_own`), which is where its teeth are pinned."""
+    for grep_pattern, sed_program in snapshot_filters(text):
+        credentials, plain = fixture_from_env_sample(grep_pattern)
+        if not credentials and not plain:
+            raise AssertionError(
+                f"a snapshot filter of the runbook greps {grep_pattern!r}, which selects no name "
+                f"{ENV_SAMPLE.relative_to(REPO_ROOT)} defines: it writes an empty "
+                f"{SNAPSHOT_TARGET}, and the redaction case would report ok having withheld no "
+                "credential and kept no knob. Name names the file actually has, or drop the step.")
+        check_step0_redaction(grep_pattern, sed_program, credentials, plain)
+
+
 # The claims the GPU run consumes.
 def live_step0_redaction() -> None:
-    # Every snapshot filter the runbook ships, not just step 0's: whichever prefix list a snapshot
-    # step chooses, the file it writes sits outside the sandbox's read deny and is read back by
-    # later sessions, so no step may print a credential's value into it.
-    for grep_pattern, sed_program in snapshot_filters(_handoff_text()):
-        credentials, plain = fixture_from_env_sample(grep_pattern)
-        check_step0_redaction(grep_pattern, sed_program, credentials, plain)
+    check_every_snapshot_filter_is_checked(_handoff_text())
 
 
 def live_step0_grep_selection() -> None:
@@ -525,29 +594,59 @@ def control_narrower_grep_loses_knobs() -> None:
     )
 
 
+SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
+SNAPSHOT_STEP_SED = "s/=.*/=<value withheld>/"
+# The second pipeline the within-fence control appends: two names `.env_sample` really defines, one
+# of them outside step 0's prefix list, so the answer can be told apart from step 0's filter.
+WITHIN_FENCE_DECOY_GREP = "^(CHARACTER_IDENTIFICATION_LLM_BASE_URL|MAX_CONTEXT_LINES)="
+
+
+def _snapshot_step_lines(grep_pattern: str) -> str:
+    """A snapshot step's four lines - comment, grep, sed, tee into the snapshot file - spelled the
+    way the runbook spells them, so a control can drop one in and see what the reader answers."""
+    return (
+        f"{SNAPSHOT_STEP_COMMENT}\n"
+        f"grep -E '{grep_pattern}' .env \\\n"
+        f"  | sed -E '{SNAPSHOT_STEP_SED}' \\\n"
+        f"  | tee ~/tts_bump_logs/{SNAPSHOT_TARGET}\n")
+
+
+def _snapshot_step_fence(grep_pattern: str) -> str:
+    """The same step in a fence of its own, which is what a new runbook step looks like."""
+    return "\n```bash\n" + _snapshot_step_lines(grep_pattern) + "```\n\n"
+
+
 def control_step0_filters_cannot_pair_two_blocks() -> None:
     """The filter this file executes has to be one the runbook tells someone to run.
 
-    Doctored copy, built in document order the way the runbook writes it: step 0 keeps its
-    `grep -E` and loses its `sed` and its `tee`, and the next snapshot step - with its own grep and
-    sed - is appended as the fenced block right after it. The two implementations answer that legal
-    document differently: the bounded one reads the appended step's own filter, while the
-    forward-unbounded search that used to locate step 0 read step 0's grep together with the
-    appended step's sed - halves of two different commands, a pipeline the runbook tells nobody to
-    run, which both step-0 cases then asserted about (measured 2026-11-27 against the pre-fix
-    file)."""
+    Doctored copy, built in document order the way the runbook writes it: step 0's three pipeline
+    lines (its `grep`, its `sed` and its `tee` go together, so the fence they lived in stays a set
+    of complete commands an operator could paste) are taken out, and the next snapshot step - with
+    its own grep, sed and tee - is appended as the fenced block right after it. The two
+    implementations answer that document differently: the command-bounded one reads the appended
+    step's own filter, while the forward-unbounded search that used to locate step 0 read step 0's
+    grep together with the appended step's sed - halves of two different commands, a pipeline the
+    runbook tells nobody to run, which both step-0 cases then asserted about (measured 2026-11-27
+    against the pre-fix file)."""
     text = _handoff_text()
     step0 = snapshot_filter_blocks(text)[0]
-    kept = [line for line in step0.splitlines()
-            if "| sed -E" not in line and SNAPSHOT_TARGET not in line]
-    broken = "\n".join(line[:-1] if line.endswith("\\") else line
-                       for line in kept) + "\n"
-    decoy = (
-        "```bash\n"
-        "# 7. the operator's own check that no key-shaped value reaches the log\n"
-        "grep -E '^(QWEN3_TTS_VOICE_DESIGN_API_KEY|TTS_API_KEY)$' .env \\\n"
-        "  | sed -E 's/=.*/=<value withheld>/' \\\n"
-        f"  | tee ~/tts_bump_logs/{SNAPSHOT_TARGET}\n```\n\n")
+    pipeline = [line for line in step0.splitlines()
+                if "grep -E '" in line or "| sed -E" in line
+                or ("| tee" in line and SNAPSHOT_TARGET in line)]
+    if len(pipeline) != 3:
+        raise AssertionError(
+            f"this control expects step 0's pipeline to be three physical lines (grep, sed, tee) "
+            f"and found {len(pipeline)}: {pipeline}. It cannot remove the pipeline it is replacing, "
+            "so it must be re-pointed rather than left measuring nothing")
+    live_grep, live_sed = step0_filters(text)
+    if not any("grep -E '" + live_grep in line for line in pipeline) or \
+            not any("sed -E '" + live_sed in line for line in pipeline):
+        raise AssertionError(
+            "the lines this control strips do not carry the halves of the filter the reader takes "
+            "as step 0's, so the doctored document no longer tests the pairing it names")
+    kept = [line for line in step0.splitlines() if line not in pipeline]
+    broken = "\n".join(kept).rstrip() + "\n"
+    decoy = _snapshot_step_fence("^(QWEN3_TTS_VOICE_DESIGN_API_KEY|TTS_API_KEY)$")
     fence_at = text.index(step0) + len(step0)
     tail = text[fence_at:]                      # starts with the block's closing fence
     if not tail.startswith("```"):
@@ -556,10 +655,11 @@ def control_step0_filters_cannot_pair_two_blocks() -> None:
             "the appended step and must be re-pointed rather than left measuring nothing")
     doctored = text[:text.index(step0)] + broken + "```" + "\n\n" + decoy + tail[3:]
     grep_pattern, sed_program = step0_filters(doctored)
-    if not any(grep_pattern in body and sed_program in body for body in _fenced_blocks(doctored)):
+    if not any(grep_pattern in command and sed_program in command
+               for command in snapshot_filter_commands(doctored)):
         raise AssertionError(
             f"the extractor answered ({grep_pattern!r}, {sed_program!r}) for a runbook whose step-0 "
-            "block lost its sed line: the two halves come from different fenced blocks, so both "
+            "pipeline was removed: the two halves come from different fenced blocks, so both "
             "step-0 cases would assert about a pipeline the operator is never told to run")
 
 
@@ -576,12 +676,81 @@ def control_extraction_survives_a_reworded_comment_line() -> None:
         raise AssertionError(
             "the snapshot block carries no comment line, so this control can no longer measure "
             "whether the extraction ignores comment wording")
+    if text.count(comment) != 1:
+        raise AssertionError(
+            f"the comment line this control rewords occurs {text.count(comment)} times in the "
+            "document, so `replace(..., 1)` would edit a different copy (or none in the block) and "
+            "the control would report ok having reworded nothing the reader sees")
     reworded = text.replace(comment, "# reworded by an editor; every command line untouched", 1)
     if step0_filters(reworded) != live:
         raise AssertionError(
             f"rewording one comment line changed the filter this file reads ({live} -> "
             f"{step0_filters(reworded)}), so the extraction still hangs off a sentence of prose "
             "rather than off the command the operator runs")
+
+
+def control_snapshot_filter_naming_no_defined_name_is_rejected() -> None:
+    """A snapshot filter whose name list matches nothing the repo defines is checked and measures
+    nothing: both halves of the redaction check iterate over the names that filter's own grep
+    selects, so with none selected the case reports ok having withheld no credential and kept no
+    knob (measured 2026-11-27 on the pre-fix case: the live runbook plus such a step ran green, and
+    a document whose only snapshot filter named two credentials and no knob also ran green)."""
+    _expect_fail(
+        lambda: check_every_snapshot_filter_is_checked(
+            _handoff_text() + _snapshot_step_fence("^(NOT_A_KNOB|ALSO_NOT_A_KNOB)=")),
+        "a snapshot step whose grep selects no name `.env_sample` defines",
+    )
+
+
+def control_credential_only_snapshot_step_is_accepted() -> None:
+    """The floor must not fire on the legal shape of a narrow step.
+
+    A step that exists to prove no key-shaped value reached the log names only credentials, so its
+    snapshot carries no knob and its keeping half is empty by the document's own choice - it still
+    gets the leakage check, which has teeth (the two names are real: `.env_sample` defines both, and
+    `check_step0_redaction` demands their values be withheld). Refusing that shape would redden a
+    correct runbook for its prefix list rather than for a leak, which is the over-firing direction
+    this file's controls measure as well."""
+    check_every_snapshot_filter_is_checked(
+        _handoff_text() + _snapshot_step_fence("^(QWEN3_TTS_CLONE_API_KEY|VOICE_DESIGN_LLM_API_KEY)="))
+
+
+def control_snapshot_filters_never_pair_two_commands() -> None:
+    """A returned (grep, sed) pair has to come from one command the operator can paste.
+
+    Doctored copy of the live runbook: the fence that holds step 0 loses only its `sed` line - its
+    `grep`, its `tee` and every other step in that fence stand untouched - and a second snapshot
+    pipeline of its own (a different prefix list, its own `sed`, the same target file) is appended
+    later inside that SAME fence, which is where a later step naturally goes: the live snapshot
+    fence already carries steps 0, 1, 1c and 2. The fence-level reader answered that document with
+    step 0's grep and the appended pipeline's `sed` - one command's first grep plus one command's
+    first sed, a pipeline the runbook ships nowhere - and the command-level reader answers with the
+    appended pipeline alone (both measured 2026-11-27, the first against the pre-fix file)."""
+    text = _handoff_text()
+    block = snapshot_filter_blocks(text)[0]
+    sed_lines = [line for line in block.splitlines() if "| sed -E" in line]
+    if len(sed_lines) != 1:
+        raise AssertionError(
+            "this control expects exactly one `sed -E` line in the live snapshot fence (the one it "
+            f"removes) and found {len(sed_lines)}, so it can no longer build the doctored document "
+            "and must be re-pointed rather than left measuring nothing")
+    decoy_lines = _snapshot_step_lines(WITHIN_FENCE_DECOY_GREP)
+    doctored_block = "\n".join(
+        line for line in block.splitlines() if "| sed -E" not in line).rstrip()
+    doctored_block = doctored_block + "\n" + decoy_lines
+    doctored = text.replace(block, doctored_block, 1)
+    expected = [(WITHIN_FENCE_DECOY_GREP, SNAPSHOT_STEP_SED)]
+    seen = snapshot_filters(doctored)
+    if seen != expected:
+        raise AssertionError(
+            f"a snapshot step added inside the live fence answers {seen}, expected {expected}. The "
+            "runbook ships one pipeline there and the appended one next to it; anything else is a "
+            "filter assembled from two commands - the step-0 cases would then assert about a "
+            "pipeline the operator is never told to run")
+    if step0_filters(doctored) != expected[0]:
+        raise AssertionError(
+            f"step0_filters picked {step0_filters(doctored)!r} out of a document whose step-0 "
+            "pipeline lost its sed line, so the reader is still pairing halves across commands")
 
 
 def control_boot_guard_reports_a_skip_not_an_ok() -> None:
@@ -668,6 +837,12 @@ CONTROLS = [
      control_step0_filters_cannot_pair_two_blocks),
     ("control: a reworded comment line does not move the extraction",
      control_extraction_survives_a_reworded_comment_line),
+    ("control: a snapshot filter naming no defined name is rejected",
+     control_snapshot_filter_naming_no_defined_name_is_rejected),
+    ("control: a credential-only snapshot step is accepted",
+     control_credential_only_snapshot_step_is_accepted),
+    ("control: a filter added inside the live fence is read as its own command",
+     control_snapshot_filters_never_pair_two_commands),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
     ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
     ("control: an injected doc pointer or a doc-line phrase is rejected", control_doc_pointer_case_refuses_an_injected_pointer),
