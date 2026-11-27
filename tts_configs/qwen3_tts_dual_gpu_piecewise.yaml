@@ -39,8 +39,9 @@ connectors:
       # repo records reads (0.29, 0.32.0, and 0.34.0 - the value that matters rides in the
       # per-request payload; that three-version reading is dated 2026-11-27 in the "What is left"
       # list of docs/prerelease_productionize_implementation_handoff.md, which holds the greps it
-      # came from, and it says nothing about which pair a given box has installed - the recorded
-      # pairing lives in SERVING_STACK_PINS in scripts/serve_qwen3_tts.py). Keeping the line is what makes this file a
+      # came from, and it says nothing about which pair a given box has installed
+      # - the recorded pairing lives in SERVING_STACK_PINS in
+      # scripts/serve_qwen3_tts.py). Keeping the line is what makes this file a
       # one-variable comparison against the base profile; tests/test_deploy_profile_defaults.py
       # reddens if it is deleted, so removing it is a decision, not a tidy-up.
       codec_streaming: true

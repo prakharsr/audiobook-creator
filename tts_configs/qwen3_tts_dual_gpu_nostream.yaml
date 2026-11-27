@@ -13,8 +13,10 @@
 # it was forked from: PROBE-ONLY, the streaming half of the 2026-09-22
 # cross-request leak probes, kept so that probe can be re-run. Read it together
 # with the deploy-config audit recorded in
-# docs/prerelease_productionize_implementation_handoff.md: at 0.34.0, and at the
-# 0.32.0 pairing installed here, no code reads `codec_streaming` out of deploy
+# docs/prerelease_productionize_implementation_handoff.md: at 0.29, 0.32.0 and
+# 0.34.0 - a three-version reading dated 2026-11-27 there, and it says nothing
+# about which pair a given box has installed, which lives in SERVING_STACK_PINS
+# in scripts/serve_qwen3_tts.py - no code reads `codec_streaming` out of deploy
 # config (the flag lives in the per-request payload), so this file differs from
 # qwen3_tts_dual_gpu.yaml by one key the runner ignores and launches
 # identically to it. It therefore isolates nothing today - the README row says as
