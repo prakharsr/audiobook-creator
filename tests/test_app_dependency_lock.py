@@ -105,8 +105,11 @@ Cases:
      placements the walk opens, finds each one, while the walk sees none of them. What the
      miss costs is stated from the demand side
      beside it (the same one-step job reports a seen driver unrun and demands nothing for the missed
-     one; that half cannot redden on any mutation the first does not already catch, and is not claimed
-     to). Widening the walk is a contract decision, and that fixture is where it reddens first.
+     one; its `demanded` clause re-runs a call the first half already made and can add no failure of
+     its own, while its seen-driver clause is the only place a `_unwired_guards` that stopped
+     reporting guards would show up once the commented-step control is removed — measured
+     2026-11-28, with that control deleted and the helper made to return `[]`, the pair is the sole
+     failure). Widening the walk is a contract decision, and that fixture is where it reddens first.
      That driver is what makes the file runnable
      and is the only thing a workflow step could point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
@@ -1845,10 +1848,14 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 "from `fail_open_placements` above and keep the ones it still misses")
         # The consequence the classification has, stated from the demand side: a file the walk
         # declines is a file the case demands no step for, so a guard written in one of those
-        # placements runs nowhere and the job passes. Measured 2026-11-28, this half detects nothing
-        # the comparison above does not already catch - the walk answers `[]`, and
-        # `_unwired_guards([])` is `[]` for any implementation - so it is kept as the consequence, not
-        # claimed as a detector, and the seen driver is the contrast that makes the statement mean
+        # placements runs nowhere and the job passes. Measured 2026-11-28 the two clauses are not
+        # equally redundant: `demanded` re-runs the call the comparison above already made, so the
+        # walk answering `[]` and `_unwired_guards([])` being `[]` for any implementation leave it
+        # unable to redden on its own, while `seen_report` is the only place a `_unwired_guards`
+        # that stopped reporting guards shows up once the commented-step control further up is
+        # removed - with that control deleted and the helper made to return `[]`, this pair is the
+        # sole failure. So "kept as the consequence, not claimed as a detector" is the rule for
+        # `demanded` only, and the seen driver is the contrast that makes the statement mean
         # something: the same one-step job does report a file the walk classifies as a guard. Both
         # widenings were measured the same day: widening the walk to every statement body reddens the
         # check above naming six of the seven shapes, and widening it to `match`-case bodies alone
