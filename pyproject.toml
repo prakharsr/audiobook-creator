@@ -311,6 +311,24 @@ override-dependencies = [
     # `uv pip install --system` writes a usable shebang is an install-time property no container
     # here has booted. Also not "every uploaded PDF": `app.py`'s conversion radio offers calibre,
     # whose path never imports pdfminer, so only the default textract arm can reach this loader.
+    # How to re-run that extraction gate, written here because the 2026-11-27 command lines were
+    # never put in a tracked file and the three throwaway trees and both inputs sat in a session
+    # `$TMPDIR` that no later session can read: build one venv per version
+    # (`python -m venv $V && $V/bin/pip install --cert /etc/ssl/certs/ca-certificates.crt
+    # pdfminer.six==20191110|20251107|20251230`) and run the launcher textract actually shells out
+    # to — `PYTHONHASHSEED=0 "$V/bin/python" "$V/bin/pdf2txt.py" <pdf>` — then compare
+    # `tr -d '[:space:]' < out.txt | sha256sum` per arm. `PYTHONHASHSEED` is not optional: at
+    # 20251230 the CJK input's line ORDER moves with the process hash seed (a permutation — equal
+    # sorted-line hash, equal byte count), so an unseeded arm cannot be compared byte for byte.
+    # Inputs: this repo's tracked `sample_book_and_audio/The Adventure of the Lost Treasure -
+    # Prakhar Sharma.pdf`, and upstream's `nonfree/kampo.pdf` (sha256 `7c2dcada…d0b3` — the only
+    # file in that tree that reaches `CMapDB._load_data` at all, via `get_unicode_map`/Adobe-Japan1;
+    # re-download it from the upstream sdist rather than trusting a found file). Pass criterion as
+    # measured on 2026-11-27: all three arms exit 0; the stripped Latin text is identical across
+    # them; 20251107 and 20251230 are byte-identical to each other on both inputs; 20191110 emits
+    # one character per line on the Latin input and interleaves the CJK columns, so its raw bytes
+    # differ while its stripped characters do not. A moved pin also moves the book text, and no
+    # library version enters `char_id_fingerprint`, so the character stages re-run.
     "pdfminer-six==20251230",
 ]
 
