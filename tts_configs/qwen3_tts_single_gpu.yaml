@@ -79,8 +79,14 @@ stages:
     max_num_batched_tokens: 32768
     max_model_len: 4096
     devices: "0"
-    # Probe: suppress leading codebook-0 silence on x-vector-only (Base/clone) requests
-    # (#4966). Verify in E2E that it does not clip real audio before locking this in.
+    # Maintainer-approved PROBE value, UNVERIFIED (2026-09-01): suppress leading
+    # codebook-0 silence on x-vector-only (Base/clone) requests. Verify in E2E that it
+    # does not clip real audio before locking this in — that listen has never run, and
+    # the profile the serve wrapper defaults to (qwen3_tts_dual_gpu.yaml) does not set
+    # this key at all, so no other listen covers it. The upstream attribution is
+    # contested and unresolvable on this box: this comment has cited #4966 since the
+    # bump, while the 0.28 upgrade handoff's own note cited cd3867c37 / #5048 for the
+    # same knob, and no 0.28 tree remains here to settle which was right.
     silence_ban_frames: 8
     output_connectors:
       to_stage_1: connector_of_shared_memory

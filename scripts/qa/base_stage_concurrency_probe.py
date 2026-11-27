@@ -13,9 +13,18 @@ with the same settings, same mapping.json ref-clip loading, same
 quality-gate retries). The ONLY thing varied is the asyncio.Semaphore
 width - production takes it from TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE.
 
-The probe exists because the Base stage was never concurrency-tested:
-the clip-stage A/B (2026-10-04) showed c=23 flips goyle (top-of-band
-male) and fat lady (low female), and the book would run at 23.
+The probe was written because the Base stage had never been concurrency-tested:
+the clip-stage A/B (2026-10-04) showed c=23 flips goyle (top-of-band male) and
+fat lady (low female), and the book would run at 23. IT HAS SINCE RUN, on the
+same date and with this harness: 8 book lines x 1 draw, clean at c=1 and clean at
+c=23 on a server at the full 23.23x KV floor, same F0 ranges, no errors, and the
+maintainer's by-ear judgement was "sounds same as above" — which is why the
+render's concurrency was not reduced. Its own limit, stated here so a green run
+is not over-read: 8 lines is a small sample. The clip stage flipped at roughly
+2 in 63 characters per speaker, so a low per-line flip rate across the ~5,108
+lines of a full book is not excluded mathematically. The backstop is the
+whole-book listen, aimed at the band edges — the top-of-band boys and the low
+females — and a flipped line is identifiable and re-renderable on its own.
 
 Usage (Base server must be up: ./scripts/serve_qwen3_tts.sh base):
   .venv/bin/python scripts/qa/base_stage_concurrency_probe.py --concurrency 1

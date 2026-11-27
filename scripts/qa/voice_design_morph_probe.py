@@ -35,9 +35,18 @@ Interpretation (re-read 2026-11-27):
   - subject morphs in the batch -> a NEW leak path. The codes.ref cross-request
     leak (#4373) is in the pinned pairing's source, and the 2026-09/10
     investigation cleared the batch path at c=3 and c=20 under that date's prompt,
-    so a morph here is not the finding that investigation closed (prime suspect:
-    code_predictor prefix graphs — see code_predictor_prefix_graphs in
-    tts_configs/qwen3_tts_dual_gpu.yaml).
+    so a morph here is not the finding that investigation closed. The one suspect
+    this probe was built to isolate has already been tested and rejected: with
+    code_predictor_prefix_graphs off (the nogpg profile, stage 0 still PIECEWISE,
+    c=3, 6 rounds + 3 post-solo, run 20260922-105728Z) the morphs persisted
+    partially, so prefix graphs are not the sole cause. The model that replaced it,
+    the maintainer's own (2026-09-27), is that the voice-design instruction sets the
+    DISTANCE FROM THE BOY/GIRL BAND BOUNDARY while concurrency WIDENS THE DRAWS — a
+    flip is the two multiplied, not a switch: the same borderline instruction that
+    cleared 10 solo draws can flip at a high concurrency, and c=20 under the v7
+    template gave zero flips where c=23 flipped both ways. Read a flip here as
+    "this instruction sits near a boundary", and check the instruction before
+    blaming the server.
   - no morph -> matches the 2026-10-03 and 2026-10-04 readings. It does not clear
     the render: the clip stage ships at c=1 by code lock, while the per-line
     render still runs at the app's batch concurrency, and that exposure is closed

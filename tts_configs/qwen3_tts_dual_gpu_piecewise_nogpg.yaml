@@ -7,11 +7,15 @@
 # per-(bucket, seq_len) CUDA graphs with static output buffers
 # (vllm_omni/model_executor/models/common/qwen3_code_predictor.py:684,
 # :686-688, :772-777) — persistent cross-request state in the
-# #4373-misalignment class. The 2026-09-22 morph probes (P3/P4/P7, repo
-# TTS_STACK_AND_PROMPT_HANDOFF.md section 3d) reproduced a cross-request
-# timbre leak on omni main @224152566 that survives PIECEWISE and persists
-# into post-batch solo renders; prefix graphs are the prime suspect. This
-# profile is the single-variable test: same config, graphs off.
+# #4373-misalignment class. The 2026-09-22 morph probes (P3/P4/P7, and P8 below)
+# reproduced a cross-request timbre leak on omni main @224152566 that survives
+# PIECEWISE and persists into post-batch solo renders; prefix graphs were the prime
+# suspect when this profile was written. THE SINGLE-VARIABLE TEST RAN AND ANSWERED:
+# with this profile loaded (graphs off, stage 0 still PIECEWISE, c=3, 6 rounds + 3
+# post-solo, run 20260922-105728Z) the morphs persisted partially, so prefix graphs
+# are REJECTED as the sole cause — see the interpretation block of
+# scripts/qa/voice_design_morph_probe.py, which carries the result and the model that
+# replaced it. This profile is the record of that test, not an open lead.
 #
 # PROBE-ONLY. Launch with:
 #   QWEN3_TTS_DEPLOY_PROFILE=tts_configs/qwen3_tts_dual_gpu_piecewise_nogpg.yaml \
