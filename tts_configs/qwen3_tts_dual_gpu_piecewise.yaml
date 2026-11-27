@@ -34,6 +34,12 @@ connectors:
   connector_of_shared_memory:
     name: SharedMemoryConnector
     extra:
+      # Inherited from qwen3_tts_dual_gpu.yaml unchanged: this probe's variable is stage 0's
+      # cudagraph_mode, not the streaming flag, and the flag is a deploy key that no pairing this
+      # repo records reads (0.29, the 0.32.0 pair installed here, and 0.34.0 - the value that
+      # matters rides in the per-request payload). Keeping the line is what makes this file a
+      # one-variable comparison against the base profile; tests/test_deploy_profile_defaults.py
+      # reddens if it is deleted, so removing it is a decision, not a tidy-up.
       codec_streaming: true
       connector_get_sleep_s: 0.01
       connector_get_max_wait_first_chunk: 3000
