@@ -1299,6 +1299,12 @@ def _workflow_run_commands(text: str) -> list[str]:
                     following = lines[index]
                     if following.strip() and (len(following) - len(following.lstrip())) <= indent:
                         break
+                    # A `#` line inside a `run:` block is a comment the shell never sees, so it is
+                    # not part of any command. Folding it in lets a step disabled by a comment read
+                    # as a step that still runs.
+                    if following.lstrip().startswith("#"):
+                        index += 1
+                        continue
                     body.append(following.strip())
                     index += 1
                 commands.append(" ".join(part for part in body if part))
@@ -1306,6 +1312,16 @@ def _workflow_run_commands(text: str) -> list[str]:
             commands.append(scalar.strip("'\""))
         index += 1
     return commands
+
+
+def _unwired_guards(guards: list[str], commands: list[str]) -> list[str]:
+    """Which guards no command in the job runs.
+
+    Only a line the shell executes counts as a command: a guard whose step someone commented out
+    still names its path, and a check that accepted that would report a guard as verified while
+    the job runs nothing for it.
+    """
+    return [g for g in guards if not any(g in c for c in commands)]
 
 
 def _is_dunder_main_compare(node: ast.AST) -> bool:
@@ -1404,6 +1420,22 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             f"`--frozen` at exit 0 and fails `--locked` at exit 1), so the set the guards ran "
             f"against is one nothing chose; add `--locked` to that step, or a `uv lock --check` "
             f"step before it")
+    # A guard step disabled by a comment must not count as wired, and the reader that decides that
+    # has to be controlled on a synthetic job before it is trusted on the real one: the shipped
+    # workflow holds no commented-out guard, so nothing else in this case would notice a reader
+    # that folded comments into commands.
+    commented = ("jobs:\n  g:\n    steps:\n      - name: guards\n        run: |\n"
+                 "          # .venv/bin/python tests/test_disabled.py\n"
+                 "          .venv/bin/python tests/test_enabled.py\n")
+    commented_commands = _workflow_run_commands(commented)
+    silent = _unwired_guards(["tests/test_enabled.py", "tests/test_disabled.py"],
+                             commented_commands)
+    if silent != ["tests/test_disabled.py"]:
+        raise AssertionError(
+            f"a job whose only mention of tests/test_disabled.py is a comment inside the step "
+            f"reported {silent} as unrun. The reader folds a block scalar into one command, so "
+            f"unless the `#` lines come out with it, commenting a guard step out leaves the job "
+            f"green while that guard runs nowhere")
     # The classifier's own control, run before it is pointed at the real tree: the check below
     # demands a step for everything this function calls a guard, so a file that has no driver and
     # runs no cases must not come back from it, or the day a shared helper lands under `tests/`
@@ -1464,7 +1496,7 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         raise AssertionError(
             f"only {len(guards)} tracked guard(s) under tests/ ({guards}); the repo's verification "
             f"is these scripts, so a listing this short means the check has nothing to verify")
-    unwired = [g for g in guards if not any(g in c for c in commands)]
+    unwired = _unwired_guards(guards, commands)
     if unwired:
         raise AssertionError(
             f"{len(unwired)} tracked guard(s) the job never runs: {unwired}. Each is a standalone "
