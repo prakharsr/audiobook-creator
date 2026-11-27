@@ -1281,7 +1281,8 @@ CONTROLS = [
      control_snapshot_pipelines_on_one_line_are_read_apart),
     ("control: a `;` inside a quoted sed program does not split the command",
      control_a_joiner_inside_a_quoted_program_does_not_split),
-    ("control: `export` and indented `.env` definitions are invisible to step 0 and to this file",
+    ("control: step 0's grep and this file's reader agree on one name shape (`export`, indented, "
+     "spaced, lower-case, and `python-dotenv` honours all of them)",
      control_definitions_outside_the_plain_shape_are_invisible_to_both_sides),
     ("control: a snapshot filter naming no defined name is rejected",
      control_snapshot_filter_naming_no_defined_name_is_rejected),
