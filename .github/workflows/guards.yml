@@ -6,6 +6,11 @@
 # So this file runs the six scripts and keeps their exit codes. Plan §6 decision 7 - now tracked
 # in docs/decisions.md - is the ruling that the guards stay script-shaped; anyone adopting a
 # runner updates that entry as well as this file.
+# Nothing holds pytest out of the locked set on purpose, and no guard asserts its absence: it is in
+# neither the lock, the exported install file nor the venv (measured 2026-11-27, and this tree's
+# `.pytest_cache` carries `nodeids: []` from the ephemeral install that measured the figure above),
+# while this job names every script it wants run — so installing a pytest could not quietly change
+# what executes here, and a case pinning its absence would only guard a comment.
 name: guards
 
 on:

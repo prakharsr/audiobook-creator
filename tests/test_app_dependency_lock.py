@@ -84,7 +84,12 @@ Cases:
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
      is not demanded as a step. These are standalone scripts, a bare `pytest` collects zero cases
      from them, and nothing else invokes them, so a guard added without a step is verification
-     nobody runs (`docs/decisions.md`, decision 7).
+     nobody runs (`docs/decisions.md`, decision 7). Nothing keeps pytest out of the locked set on
+     purpose, and no case asserts its absence: pytest is in neither the lock, the exported install
+     file nor the venv (measured 2026-11-27; the tree's `.pytest_cache` holds `nodeids: []` from the
+     ephemeral install that measured the zero-collection figure), and this file asserts what the job
+     names, so whether a pytest happens to be installed changes no assertion here. Pinning its
+     absence would guard a comment, not the shipped system.
 """
 
 from __future__ import annotations
