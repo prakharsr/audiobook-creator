@@ -764,18 +764,51 @@ def control_narrower_grep_loses_knobs() -> None:
 
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
 SNAPSHOT_STEP_SED = "s/=.*/=<value withheld>/"
+
+
+def defined_names(count: int, *, credentials: bool) -> list[str]:
+    """`count` of the names `.env_sample` really defines, in its own order - credential-shaped when
+    `credentials` is set, plain knobs when it is not.
+
+    The injected snapshot steps below have to grep names the file actually has:
+    `check_every_snapshot_filter_is_checked` refuses a filter that selects none, because such a step
+    writes an empty snapshot and the redaction check would print ok having withheld nothing. Hardcoding
+    real names to satisfy that is a second copy of the sample, and it fails in the wrong place: rename
+    one of the names a fixture hardcodes and that fixture's grep quietly selects one name instead of
+    two, and rename both and the control reddens with "greps a pattern that selects no name
+    `.env_sample` defines" - a message about the sample, on a control that is about quoting, one-line
+    folding or fence pairing. Deriving the names is what
+    `control_definitions_outside_the_plain_shape_are_invisible_to_both_sides` already does with its
+    credential, so a rename moves every fixture with the sample and the control keeps testing its own
+    shape.
+
+    The count is demanded, not assumed: a sample that lost names would otherwise hand a control a
+    one-name alternation where the control means to distinguish two names."""
+    defs = env_sample_definitions()
+    names = [n for n in defs if bool(CREDENTIAL_NAME_RE.match(n)) == credentials]
+    if len(names) < count:
+        kind = "credential" if credentials else "non-credential"
+        raise AssertionError(
+            f"this file needs {count} {kind} name(s) that `{ENV_SAMPLE.relative_to(REPO_ROOT)}` "
+            f"defines and found {len(names)} ({names}): re-point the fixture rather than let it inject "
+            "a name list the sample no longer has")
+    return names[:count]
+
+
 # The second pipeline the within-fence control appends: two names `.env_sample` really defines, held
 # to by a pattern step 0's filter does not produce (step 0 selects every defined name, this one two),
 # so the answer can be told apart from step 0's filter.
-WITHIN_FENCE_DECOY_GREP = "^(CHARACTER_IDENTIFICATION_LLM_BASE_URL|MAX_CONTEXT_LINES)="
-# The filter the cross-block control appends as the runbook's next snapshot step.
-CROSS_BLOCK_DECOY_GREP = "^(QWEN3_TTS_VOICE_DESIGN_API_KEY|TTS_API_KEY)$"
+WITHIN_FENCE_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=False)) + ")="
+# The filter the cross-block control appends as the runbook's next snapshot step. The trailing `$` is
+# the runbook's own narrow-step spelling, not a name claim: anchored after the name it matches no
+# `NAME=value` line, and that control reads only how the halves pair up.
+CROSS_BLOCK_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")$"
 # The two pipelines the one-line control puts on a single physical line: the first greps `.env` and
 # writes nothing (so it is no filter), the second is the snapshot step. Both names are real.
-SAME_LINE_NOISE_GREP = "^(MAX_CONTEXT_LINES)="
-SAME_LINE_SNAPSHOT_GREP = "^(QWEN3_TTS_CLONE_API_KEY|VOICE_DESIGN_LLM_API_KEY)="
+SAME_LINE_NOISE_GREP = "^(" + defined_names(1, credentials=False)[0] + ")="
+SAME_LINE_SNAPSHOT_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")="
 # The step the pass-control appends: credentials only, the shape of "prove no key reached the log".
-CREDENTIAL_ONLY_GREP = "^(QWEN3_TTS_CLONE_API_KEY|VOICE_DESIGN_LLM_API_KEY)="
+CREDENTIAL_ONLY_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")="
 
 
 def _snapshot_step_lines(grep_pattern: str) -> str:
@@ -1099,7 +1132,15 @@ def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
     `check_every_snapshot_filter_is_checked` simply checks one filter fewer and prints ok.
 
     The control therefore asserts the read pair, not the absence of an exception: a reader that lost
-    quote-awareness answers with the live runbook's filters only, and that is a different list."""
+    quote-awareness answers with the live runbook's filters only, and that is a different list.
+
+    Its grep is derived, not spelled out: this control runs the doctored document through
+    `check_every_snapshot_filter_is_checked`, so the injected step's names have to be names
+    `.env_sample` defines, and hardcoding two of them made this control about the sample's contents -
+    measured 2026-11-28, renaming those two entries in the sample reddened this control and the
+    credential-only one with "greps a pattern that selects no name `.env_sample` defines", a message
+    about a rename on a control about quoting, while the derived names followed the sample and stayed
+    green. `defined_names` is where that now comes from."""
     text = _handoff_text()
     live = snapshot_filters(text)
     sed_program = (r"s/^(([A-Za-z0-9_]+_)?(KEY|TOKEN|SECRET|PASSWORD))=.*/\1=<value withheld>/; "
