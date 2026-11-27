@@ -100,8 +100,9 @@ Cases:
      module and demands no step, so those placements are the
      fail-open edge of this case, not covered ones — and since 2026-11-28 each of those seven shapes is
      written out as a file in case 8's shape fixture, which holds that the walk declines a driver the
-     file really does hold: an `ast.walk` of the whole tree, which asks which drivers exist rather
-     than which placements the walk opens, finds each one, while the walk sees none of them. What the
+     file really does hold: a walk over every statement outside a function or class body
+     (`_module_level_nodes`), which asks which drivers the module could run rather than which
+     placements the walk opens, finds each one, while the walk sees none of them. What the
      miss costs is stated from the demand side
      beside it (the same one-step job reports a seen driver unrun and demands nothing for the missed
      one; that half cannot redden on any mutation the first does not already catch, and is not claimed
@@ -1533,6 +1534,23 @@ def _has_dunder_main_driver(node: ast.stmt) -> bool:
         _is_dunder_main_compare(child) for child in ast.walk(node.test))
 
 
+def _module_level_nodes(tree: ast.Module) -> list[ast.AST]:
+    """Every node `ast.walk` reaches, minus everything inside a function or class body.
+
+    A `__name__ == \"__main__\"` test written inside a `def` or a `class` is dead code - nothing
+    calls it when the file is run - so such a file is a helper module by `_tracked_guard_paths`'
+    own definition however well-shaped the marker inside it is. The fail-open fixture needs a
+    driver that the module could actually run: nested in a `try`, `with`, `for`, `match` or `elif`
+    arm is the whole point of the fixture, so the existence check has to allow those placements
+    and refuse a buried one, or the fixture can stop demonstrating a declined placement while the
+    case still reports ok."""
+    inside = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inside.update(id(child) for child in ast.walk(node) if child is not node)
+    return [node for node in ast.walk(tree) if id(node) not in inside]
+
+
 def _driver_candidate_statements(body: list[ast.stmt]) -> list[ast.stmt]:
     """The statements that can hold this module's driver: the module-level ones, plus the two
     containers a driver legitimately sits inside.
@@ -1801,19 +1819,21 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         # below only records that the walk saw nothing, and a source whose driver had been deleted -
         # or which stopped parsing - saw nothing too, so the fixture would keep reporting a held
         # contract while it pinned an empty file. This route reuses only the driver marker
-        # (`_has_dunder_main_driver`) and searches every statement `ast.walk` reaches, so it asks
-        # which drivers exist and not which placements the walk opens. Measured 2026-11-28: with only
+        # (`_has_dunder_main_driver`) and searches every statement outside a function or class body
+        # (`_module_level_nodes`), so it asks which drivers the module could actually run and not
+        # which placements the shipped walk opens. Measured 2026-11-28: with only
         # the demand-side comparison below, deleting one fixture's driver left the file green, which
         # is the vacuity this half closes.
         driverless = [fail_path for fail_path, fail_source in fail_open_placements.items()
                       if not any(_has_dunder_main_driver(node)
-                                 for node in ast.walk(ast.parse(fail_source)))]
+                                 for node in _module_level_nodes(ast.parse(fail_source)))]
         if driverless:
             raise AssertionError(
                 f"the fail-open fixture {driverless} holds no `if` whose test compares `__name__` to "
-                f"\"__main__\" at any depth, so the walk's answer of `[]` for it pins a missing driver "
-                "rather than a placement the walk declines. Write the driver back - the placements are "
-                "the point of the fixture, and a file with no driver is a helper module by definition")
+                f"\"__main__\" outside a function or class body, so the walk's answer of `[]` for it "
+                "pins a missing or buried driver rather than a placement the walk declines. Write the "
+                "driver back at module level - the placements are "
+                "the point of the fixture, and a file with no runnable driver is a helper module by definition")
         unseen = [fail_path for fail_path in fail_open_placements
                   if _tracked_guard_paths([fail_path], shape_root)]
         if unseen:
