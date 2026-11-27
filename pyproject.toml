@@ -161,14 +161,19 @@ dependencies = [
     "pandas==3.0.3",
     "pathable==0.6.0",
     "pathvalidate==3.3.1",
-    # Bumped from 20191110 on 2026-11-27 for CVE-2025-64512: the 2019 CMap loader
-    # (`pdfminer/cmapdb.py`, `_load_data`) joined an attacker-chosen CMap name straight into
-    # `pickle.loads`, and 20251107 adds the `os.path.realpath` containment check that closes it
-    # (read side by side in both installed trees). textract requires the old version exactly, so
-    # the bump needs the override below; what the new version does to extracted text - and what
-    # it therefore costs downstream - is recorded in
+    # Two bumps on 2026-11-27, both against the same CMap loader (`pdfminer/cmapdb.py`,
+    # `_load_data`), and only the second one closes the class. 20191110 joined a name taken from
+    # the PDF's own `/CIDSystemInfo` straight into `pickle.loads`; 20251107 fenced the path with
+    # `os.path.realpath` (CVE-2025-64512 / GHSA-wf5f-4jwr-ppcp) but left `pickle.loads` reading
+    # the file, which is CVE-2025-70559 / GHSA-f83h-ghpp-7wcc - OSV holds 20251107 affected by
+    # that one until 20251230, where the loader reads `*.json.gz` through `json.load` and no
+    # longer imports pickle at all. 20251230 is the first clean release (20260107 is later and
+    # equally clean but unmeasured here); the extraction gate re-ran at it and both inputs came
+    # back byte-identical to 20251107. textract requires the 2019 release outright, so every
+    # step needs the override below. The 2019 -> 2025 text change, its char-ID fingerprint cost,
+    # and one new nondeterminism in CJK line order are recorded in
     # docs/prerelease_productionize_implementation_handoff.md ("What is done", WP-C).
-    "pdfminer-six==20251107",
+    "pdfminer-six==20251230",
     "pillow==12.2.0",
     "pip==24.0",
     "platformdirs==4.10.0",
@@ -283,12 +288,18 @@ override-dependencies = [
     # pdfminer-six is the fourth override, and a different kind: textract==1.6.5 does not cap it
     # with `~=`, it demands `pdfminer.six (==20191110)` outright (its own installed METADATA),
     # which is why the pin sat at a 2019 release for six years. Overriding it hands textract's PDF
-    # fallback a newer pdfminer than its metadata names - verified safe for the one code path that
-    # reaches it (`textract/parsers/pdf_parser.py` shells out to `pdf2txt.py` and reads stdout;
-    # that launcher still exists at 20251107, exits 0 on both a Latin and a Japanese sample, and
-    # emits the same characters, with better line and reading order), and needed for the
-    # CVE-2025-64512 fix in the image, where no poppler means every uploaded PDF takes that path.
-    "pdfminer-six==20251107",
+    # fallback a newer pdfminer than its metadata names. Measured, at each version, on two inputs:
+    # the fallback's only route is a shell-out to `pdf2txt.py` with stdout read back
+    # (`textract/parsers/pdf_parser.py`), that launcher still ships at 20251230 and exits 0 on a
+    # Latin and a Japanese sample, and the extracted characters are the same as 20191110's once
+    # whitespace is stripped. NOT measured here: whether the launcher chain works inside the image.
+    # The image ships no poppler, so the fallback is what would run there, but a venv install puts
+    # `pdf2txt.py` on PATH with no shebang (measured on this box: `ENOEXEC`, then the `except
+    # OSError` retry runs the same directory's `python3`, which works), and whether
+    # `uv pip install --system` writes a usable shebang is an install-time property no container
+    # here has booted. Also not "every uploaded PDF": `app.py`'s conversion radio offers calibre,
+    # whose path never imports pdfminer, so only the default textract arm can reach this loader.
+    "pdfminer-six==20251230",
 ]
 
 # The lint config is this table, because there was none before 2026-11-27: the repo had never been

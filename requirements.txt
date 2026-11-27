@@ -526,7 +526,7 @@ pathable==0.6.0 ; sys_platform == 'linux'
     #   jsonschema-path
 pathvalidate==3.3.1 ; sys_platform == 'linux'
     # via audiobook-creator
-pdfminer-six==20251107 ; sys_platform == 'linux'
+pdfminer-six==20251230 ; sys_platform == 'linux'
     # via
     #   audiobook-creator
     #   textract
