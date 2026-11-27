@@ -79,8 +79,9 @@ Cases:
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
      `environments`, whatever the resolver adds). The job also has to name every tracked guard
-     under `tests/` - a tracked `.py` there with a module-level `if __name__ == "__main__"`
-     driver, which is what makes it runnable and is the only thing a step could point at, while a
+     under `tests/` - a tracked `.py` there whose top-level statements (a module-level `if`, an
+     `elif` arm of one, or an `if` inside a module-level `try:`) hold a
+     `__name__ == "__main__"` comparison, which is what makes it runnable and is the only thing a step could point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
      is not demanded as a step. These are standalone scripts, a bare `pytest` collects zero cases
      from them, and nothing else invokes them, so a guard added without a step is verification
@@ -1488,20 +1489,33 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             "    pass\n", encoding="utf-8")
         (shape_root / "tests" / "shared_helper.py").write_text(
             "def helper() -> int:\n    return 1\n", encoding="utf-8")
+        # The precision half of the same control, which every fixture above leaves unpinned: each of
+        # them either runs a driver or never writes the marker at all, so a classifier that only
+        # searched the text for `__main__` - no parse tree, no extension rule beyond the name -
+        # returns the identical four-file list and passes this control. A shared module that merely
+        # names the marker in its docstring or a comment, which is how a helper explains how it is
+        # meant to be used, is the file that tells the two implementations apart: it runs no cases,
+        # so demanding a step for it reddens the job over a file nothing can execute.
+        (shape_root / "tests" / "shared_marker_mention.py").write_text(
+            '"""A shared helper. The `__main__` driver lives in the guard scripts, not here."""\n\n'
+            "# `__main__` again in a comment, and still no driver in this module.\n"
+            "def helper() -> int:\n    return 1\n", encoding="utf-8")
         (shape_root / "tests" / "notes.txt").write_text("prose\n", encoding="utf-8")
         sample = ["tests/test_driver.py", "tests/test_compound_driver.py",
                   "tests/test_elif_driver.py", "tests/test_try_driver.py",
-                  "tests/shared_helper.py", "tests/notes.txt"]
+                  "tests/shared_helper.py", "tests/shared_marker_mention.py",
+                  "tests/notes.txt"]
         classified = _tracked_guard_paths(sample, shape_root)
         if classified != ["tests/test_compound_driver.py", "tests/test_driver.py",
                           "tests/test_elif_driver.py", "tests/test_try_driver.py"]:
             raise AssertionError(
                 f"the guard classifier picked {classified} out of {sample}; it must pick every file "
-                f"whose module-level `if` test holds a `__name__ == \"__main__\"` comparison - bare "
-                f"or compound - and nothing else, because that driver is the only thing a workflow "
-                f"step could run. A compound driver missed here is a guard that quietly loses its "
-                f"step; a helper module or a data file picked here means the job will demand a step "
-                f"for a file that runs no checks")
+                f"whose top-level statements - a module-level `if`, an `elif` arm of one, or an `if` "
+                f"inside a module-level `try:` - hold a `__name__ == \"__main__\"` comparison, and "
+                f"nothing else, because that driver is the only thing a workflow step could run. A "
+                f"driver missed here is a guard that quietly loses its step; a helper module, a data "
+                f"file, or a file that only mentions the marker in prose means the job will demand a "
+                f"step for a file that runs no checks")
         # The other branch the classifier promises - a tracked `.py` it cannot read fails loudly
         # rather than being skipped. A macOS `._*.py` sidecar committed by accident is the realistic
         # case: it is a binary resource fork, so parsing it raises, and the file is `.py`-named and
@@ -1520,6 +1534,27 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 f"tracked file this check cannot read is a file whose coverage is unknown, so it has "
                 f"to fail here and say which file: skipping it is how a guard disappears from the job "
                 f"without anyone being told")
+        # The same branch reached the way an ordinary broken guard reaches it. The sidecar above is
+        # UTF-8-decodable - its null bytes stop the parser, not the decoder - so that control leaves
+        # the source-syntax arm unexercised: a half-committed or hand-corrupted `.py` decodes fine
+        # and dies in `ast.parse`, and the realistic case in this repo is a truncated file, not a
+        # macOS fork. One fixture each, so a classifier that special-cased the dotted name and
+        # skipped an unreadable ordinary-named file - the hack this branch exists to refuse - would
+        # pass the pair of them only if both arms were checked.
+        (shape_root / "tests" / "test_half_committed.py").write_text("def (\n", encoding="utf-8")
+        broken_report = ""
+        try:
+            _tracked_guard_paths(["tests/test_half_committed.py"], shape_root)
+            broken_report = "it returned without raising"
+        except AssertionError as exc:
+            broken_report = str(exc)
+        if "test_half_committed.py" not in broken_report:
+            raise AssertionError(
+                f"the classifier did not name the decodable file whose source does not parse "
+                f"({broken_report}). `def (` is the shape of a guard saved mid-edit: it is `.py`-"
+                f"named, readable, and unclassifiable, so skipping it - or letting a name-prefix "
+                f"exception decide what gets read - is how a guard disappears from the job while "
+                f"the check still reports green")
     git = shutil.which("git")
     if git is None:
         raise AssertionError("git is not on PATH, so the tracked guard list cannot be read")
