@@ -52,7 +52,6 @@ RUN = {
     "crash_pass1_at": None,   # raise on this completed-call count (None = never)
     "crash_pass2_at": None,
     "crash_consolidation_at": None,  # raise when this many characters are already done
-    "crash_mode": "raise",    # "raise" (Python interrupt) or "os_exit" (kill -9 sim)
     "systemic_error_at": None,  # case 7: the speaker-call count at which the
                                  # stub Agent raises the systemic endpoint error
     "flush_every": 1,
@@ -76,7 +75,6 @@ def _reset_run_state():
     RUN["crash_pass1_at"] = None
     RUN["crash_pass2_at"] = None
     RUN["crash_consolidation_at"] = None
-    RUN["crash_mode"] = "raise"
     RUN["systemic_error_at"] = None
     RUN["flush_every"] = 1
     RUN["max_batch_tokens"] = 50
@@ -164,8 +162,16 @@ def _restore_fakes():
 
 
 def _crash():
-    if RUN["crash_mode"] == "os_exit":
-        os._exit(1)  # kill -9 simulation: terminate with no shutdown / flush path.
+    """Abort a fake LLM call mid-run.
+
+    There is deliberately no kill -9 mode here. The driver runs the pipeline in this same process,
+    so `os._exit(1)` inside a fake call would end the guard itself - no tally, and `_test_tmp`
+    left behind - and until a case runs the pipeline in a child process nothing can simulate the
+    signal. What a hard kill actually leaves on disk is a shorter durable prefix, and that is case
+    6's subject (the fsync-every-N case), so the state a SIGKILL would produce is measured here by
+    the flush knob rather than by killing the process. A real hard-kill case needs a child-process
+    runner: the parent launches this file with a crash armed, then checks the checkpoint on disk.
+    """
     raise SimulatedCrash()
 
 
