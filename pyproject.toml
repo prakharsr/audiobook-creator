@@ -161,7 +161,14 @@ dependencies = [
     "pandas==3.0.3",
     "pathable==0.6.0",
     "pathvalidate==3.3.1",
-    "pdfminer-six==20191110",
+    # Bumped from 20191110 on 2026-11-27 for CVE-2025-64512: the 2019 CMap loader
+    # (`pdfminer/cmapdb.py`, `_load_data`) joined an attacker-chosen CMap name straight into
+    # `pickle.loads`, and 20251107 adds the `os.path.realpath` containment check that closes it
+    # (read side by side in both installed trees). textract requires the old version exactly, so
+    # the bump needs the override below; what the new version does to extracted text - and what
+    # it therefore costs downstream - is recorded in
+    # docs/prerelease_productionize_implementation_handoff.md ("What is done", WP-C).
+    "pdfminer-six==20251107",
     "pillow==12.2.0",
     "pip==24.0",
     "platformdirs==4.10.0",
@@ -273,6 +280,15 @@ override-dependencies = [
     "six==1.17.0",
     "argcomplete==3.6.3",
     "docx2txt==0.9",
+    # pdfminer-six is the fourth override, and a different kind: textract==1.6.5 does not cap it
+    # with `~=`, it demands `pdfminer.six (==20191110)` outright (its own installed METADATA),
+    # which is why the pin sat at a 2019 release for six years. Overriding it hands textract's PDF
+    # fallback a newer pdfminer than its metadata names - verified safe for the one code path that
+    # reaches it (`textract/parsers/pdf_parser.py` shells out to `pdf2txt.py` and reads stdout;
+    # that launcher still exists at 20251107, exits 0 on both a Latin and a Japanese sample, and
+    # emits the same characters, with better line and reading order), and needed for the
+    # CVE-2025-64512 fix in the image, where no poppler means every uploaded PDF takes that path.
+    "pdfminer-six==20251107",
 ]
 
 # The lint config is this table, because there was none before 2026-11-27: the repo had never been
