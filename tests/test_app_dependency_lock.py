@@ -44,7 +44,9 @@ Cases:
      declares are exactly the four this file names. The first three let the image install
      newer libraries than textract allows; the fourth is the only way to ship a pdfminer whose
      advisories are closed, and an override named by nothing can be deleted with every case
-     still green until the next resolve moves the vulnerable version back.
+     still green until the next resolve moves the vulnerable version back. Names are not
+     enough, so the case also holds a floor for what the lock resolves: that release is the
+     one the image installs, and an older one can arrive with every comparison here satisfied.
   5. The manifest still describes the lock - every pin the manifest declares is the
      version the lock holds, because `uv export --frozen` reads the lock as it is and
      never notices a manifest that drifted from it (measured: declaring click==99.0.0
@@ -135,6 +137,16 @@ MIN_IMAGE_UV_VERSION = (0, 13, 4)
 # floor names even though its digits are the floor's, while `uv==0.14.0rc1` clears it. packaging
 # is a declared runtime dependency (pyproject), so the guard reads versions the way uv does.
 MIN_IMAGE_UV_PEP440 = Version(".".join(map(str, MIN_IMAGE_UV_VERSION)))
+# A floor for the pdfminer the lock resolves and the image installs, and the reason is an
+# advisory, not a preference: its CMap loader (`pdfminer/cmapdb.py`, `_load_data`) handed a name
+# taken from the PDF's own `/CIDSystemInfo` to `pickle.loads`. GHSA-wf5f-4jwr-ppcp
+# (CVE-2025-64512) is fenced at 20251107 by an `os.path.realpath` containment check, and
+# GHSA-f83h-ghpp-7wcc (CVE-2025-70559) reports that the fence does not stop the deserialization
+# and holds 20251107 affected until 20251230 - the first release whose loader reads `*.json.gz`
+# through `json.load` and imports no pickle at all (read in the 20251230 wheel: `pickle` appears
+# zero times in `cmapdb.py`, and the fence survives). OSV lists nothing open for this package at
+# or above the floor (queried 2026-11-27); `20260107` is a later clean release nobody measured.
+MIN_PDFMINER_PEP440 = Version("20251230")
 # The two ways the uv layer can fail, named once so the controls below can assert on them
 # without retyping them - the guard and its control carried copies and had already drifted.
 NO_UV_INSTALL_PROBLEM = "no RUN line installs uv, so the pinned lock is installed by nothing"
@@ -453,6 +465,19 @@ def _uv_pin_state(text: str) -> str:
         return "unreadable"
 
 
+def _pdfminer_floor_state(text: str) -> str:
+    """`below`, `ok` or `unreadable` for one pdfminer version against its advisory floor. The
+    three-shape discipline is `_uv_pin_state`'s, for the same reason in a different scheme:
+    pdfminer releases are single-segment dates, so the comparison has to be PEP 440's -
+    `20251230rc1` sorts BEFORE the release it precedes and so predates the patch, while a plain
+    string comparison reads the same characters as after it. An unparseable version cannot be
+    shown to meet the floor, so it is reported rather than passed."""
+    try:
+        return "below" if Version(text) < MIN_PDFMINER_PEP440 else "ok"
+    except InvalidVersion:
+        return "unreadable"
+
+
 def _uv_install_of(run_body: str) -> tuple[bool, list[str]]:
     """Whether this RUN instruction installs the uv package, and every version it pins it to.
     The package is looked for only after an `install` keyword: the live image's
@@ -760,6 +785,38 @@ def case_textract_overrides_are_still_declared() -> None:
             f"consumer demands. Add the name to TEXTRACT_OVERRIDES with the reason the override "
             f"exists, or delete the override deliberately"
         )
+    # The floor, which is what the two set checks above cannot do: they compare names, and every
+    # other case here compares lock against manifest against export, so moving this override to
+    # the release textract demands and re-resolving keeps all three in step and puts the
+    # unpatched `pickle.loads` back in the image with the whole file green. The lock's version is
+    # the one that ships - the image installs the export of that lock with `--no-deps` - and a
+    # manifest pin that disagrees with it is already reddened by `case_manifest_pins_match_the_lock`.
+    floor_control = {shape: _pdfminer_floor_state(shape) for shape in
+                     ("20191110", "20251107", "20251230rc1", "20251230", "20251230.post1",
+                      "20260107", "not-a-version")}
+    if floor_control != {"20191110": "below", "20251107": "below", "20251230rc1": "below",
+                         "20251230": "ok", "20251230.post1": "ok", "20260107": "ok",
+                         "not-a-version": "unreadable"}:
+        raise AssertionError(
+            f"the pdfminer floor comparison misread its own control: {floor_control}. Both "
+            f"vulnerable releases and a prerelease of the fixed one must read below, the fixed "
+            f"release, its post release and any later release must read ok, and an unparseable "
+            f"version must be reported rather than passed - otherwise the live check below passes "
+            f"whatever the lock happens to hold, which is how a version-guarded fix regresses "
+            f"quietly")
+    locked_pdfminer = _lock_versions().get("pdfminer-six")
+    floor_state = _pdfminer_floor_state(locked_pdfminer or "")
+    if floor_state != "ok":
+        reads = ("is not a version, so it cannot be shown to meet" if floor_state == "unreadable"
+                 else "is below")
+        raise AssertionError(
+            f"uv.lock resolves pdfminer-six to {locked_pdfminer!r}, which {reads} the advisory "
+            f"floor {MIN_PDFMINER_PEP440}: at that release the CMap loader hands a name taken from "
+            f"the PDF itself to `pickle.loads` (GHSA-wf5f-4jwr-ppcp / CVE-2025-64512, fenced at "
+            f"20251107 only along the path; GHSA-f83h-ghpp-7wcc / CVE-2025-70559 holds 20251107 "
+            f"affected until {MIN_PDFMINER_PEP440}). The image installs the export of this lock "
+            f"with `--no-deps`, so this is the release that ships, and the override has to carry "
+            f"the fix - the name checks in this case cannot see a version move")
 
 
 # --- The serving-stack pairing: one tracked home, and the README copy has to agree with it ------
