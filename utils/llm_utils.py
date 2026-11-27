@@ -117,8 +117,10 @@ def _is_no_think_enabled():
     # Both knobs arrive as strings straight from os.environ.get, so the `== True` this line used to
     # carry compared a str to a bool and could only ever be False - the string form is the whole
     # test. The value is matched exactly and lower-case because .env_sample documents exactly those
-    # two spellings, and because NO_THINK_MODE's raw value is carried into the character-ID
-    # fingerprint, where re-typing it would force a fresh extraction run.
+    # two spellings. Only the resolved answer reaches the character-ID fingerprint, as
+    # `enable_thinking` inside `extra_body`: `false` and `True` hash alike, and only a flip across
+    # the `true` boundary forces a fresh extraction run (measured 2026-11-28). The knob whose raw
+    # string the fingerprint hashes verbatim is `LLM_SCHEMA_REASONING_FIELDS`, not this one.
     return NO_THINK_MODE == "true"
 
 def is_schema_reasoning_enabled():
