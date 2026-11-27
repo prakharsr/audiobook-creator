@@ -79,9 +79,11 @@ Cases:
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
      `environments`, whatever the resolver adds). The job also has to name every tracked guard
-     under `tests/` - a tracked `.py` there whose top-level statements (a module-level `if`, an
-     `elif` arm of one, or an `if` inside a module-level `try:`) hold a
-     `__name__ == "__main__"` comparison, which is what makes it runnable and is the only thing a step could point at, while a
+     under `tests/` - a tracked `.py` there whose top-level statements hold a
+     `__name__ == "__main__"` comparison: a module-level `if`, an `elif` arm of one, or such an
+     `if` inside a module-level `try:` or one of its `except` handlers, at any nesting of those
+     two. That driver is what makes the file runnable and is the only thing a workflow step could
+     point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
      is not demanded as a step. These are standalone scripts, a bare `pytest` collects zero cases
      from them, and nothing else invokes them, so a guard added without a step is verification
@@ -191,10 +193,14 @@ def _pin_lines(text: str) -> list[tuple[str, str, str]]:
 def _pin_map(text: str) -> dict[str, str]:
     """Canonical name -> version for a requirements-format file.
 
-    A file that pins one distribution twice at two different versions fails here. Both readers
-    below built a dict, which keeps whichever line came last, so a repeated pin - hand-edited, or
-    emitted by a resolver that writes per-edge lines - silently chose a version for the whole
-    comparison and every check above it passed on that choice.
+    A file that pins one distribution twice at two **different** versions fails here. The marker is
+    dropped on the way into the dict (the third slot of `_pin_lines` is bound and unused), so a
+    resolver that writes one line per platform for the same package at the same version collapses
+    quietly to one entry - and that collapse is caught one level up, not here:
+    `case_lock_and_install_file_agree` compares this reader's entry count against
+    `_requirements_marker_census`'s line count for the same file, so any repeated name, hand-edited
+    or emitted per-edge, reddens there whatever its version. The checks in between compare one name
+    to one version and would otherwise pass on whichever line happened to come last.
     """
     pins: dict[str, str] = {}
     for name, version, _marker in _pin_lines(text):
@@ -1534,13 +1540,14 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 f"tracked file this check cannot read is a file whose coverage is unknown, so it has "
                 f"to fail here and say which file: skipping it is how a guard disappears from the job "
                 f"without anyone being told")
-        # The same branch reached the way an ordinary broken guard reaches it. The sidecar above is
-        # UTF-8-decodable - its null bytes stop the parser, not the decoder - so that control leaves
-        # the source-syntax arm unexercised: a half-committed or hand-corrupted `.py` decodes fine
-        # and dies in `ast.parse`, and the realistic case in this repo is a truncated file, not a
-        # macOS fork. One fixture each, so a classifier that special-cased the dotted name and
-        # skipped an unreadable ordinary-named file - the hack this branch exists to refuse - would
-        # pass the pair of them only if both arms were checked.
+        # The same failure message reached through an ordinary filename. Both fixtures land in the
+        # one `except (OSError, SyntaxError, ValueError)` clause of `_tracked_guard_paths`: the
+        # sidecar above is UTF-8-decodable, so its null bytes stop `ast.parse` exactly as this
+        # half-committed `def (` does, and neither fixture tests the decoder. What this fixture adds
+        # is the name. A classifier that special-cased the dotted `._` shape to raise while skipping
+        # an unreadable `test_*.py` - the hack this clause exists to refuse - passes the sidecar
+        # control and reddens here. The clause's `OSError` arm, a file that cannot be read at all,
+        # is still exercised by neither fixture.
         (shape_root / "tests" / "test_half_committed.py").write_text("def (\n", encoding="utf-8")
         broken_report = ""
         try:
