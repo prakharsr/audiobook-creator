@@ -1027,9 +1027,11 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     # The fifth arm is a name written in lower case, and it pins the character class rather than the
     # shape. Every name in `.env_sample` and every name the probe above carries is upper case, so a
     # grep widened to `[A-Za-z0-9_]` matched this control on all 64 names (measured 2026-11-28) while
-    # the two sides had stopped keying on one class: the widened grep hands a `guard_lower_api_key=`
+    # the two sides had stopped keying on one class: the widened grep hands a `guard_shape_e_api_key=`
     # line to a `sed` anchored on upper case, which has no credential rule to withhold it with, so the
-    # secret goes into `~/tts_bump_logs/` in cleartext with the whole file green.
+    # secret goes into `~/tts_bump_logs/` in cleartext with the whole file green. That argument needs
+    # the lower-case name to be one an app reader would honour, and the comparison further down reads
+    # only `.env_sample`, whose names are all upper case, so the probe is fed to the parser too.
     shape_probe = ("GUARD_SHAPE_A=plain\n  GUARD_SHAPE_B=indented\n"
                    "export GUARD_SHAPE_C=exported\nGUARD_SHAPE_D = spaced\n"
                    "guard_shape_e_api_key=lowercase\n")
@@ -1044,6 +1046,31 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
             "snapshot into a "
             "cleartext copy (grep wider) or a record missing a live knob (grep narrower) with every "
             "case green.")
+    # The parser's answer over the same probe. The label of this control claims `python-dotenv`
+    # honours every spelling the probe carries, lower case included, and the leak argument above
+    # rests on that claim; until 2026-11-28 the only parser comparison in this control was over
+    # `.env_sample`, whose 64 names are all upper case, so nothing held the lower-case half. The
+    # claim held here is the weaker one the argument actually needs - the parser returns every name
+    # the probe defines, which is strictly more than the grep or the reader can select.
+    probe_names = {"GUARD_SHAPE_A", "GUARD_SHAPE_B", "GUARD_SHAPE_C", "GUARD_SHAPE_D",
+                   "guard_shape_e_api_key"}
+    probe_parsed = dotenv_values(stream=StringIO(shape_probe))
+    if set(probe_parsed) != probe_names:
+        raise AssertionError(
+            f"this control writes one arm per spelling for {sorted(probe_names)}, and "
+            f"`python-dotenv` answers {sorted(probe_parsed)} - missing "
+            f"{sorted(probe_names - set(probe_parsed))}, extra "
+            f"{sorted(set(probe_parsed) - probe_names)}. The label of this control says the parser "
+            "honours every spelling the probe carries, lower case included, and the cleartext-leak "
+            "argument above rests on the lower-case arm being a name a reader honours; an arm whose "
+            "name the parser does not return pins an input nothing reads, and an arm the parser "
+            "returns under another name means the probe no longer writes what this control thinks it "
+            "writes.")
+    if probe_parsed.get("guard_shape_e_api_key") != "lowercase":
+        raise AssertionError(
+            f"the lower-case arm parsed as {probe_parsed.get('guard_shape_e_api_key')!r}, not its "
+            "written value, so it is not demonstrating a name the reader honours and the character "
+            "class it pins is an empty one.")
     parser_names = set(dotenv_values(ENV_SAMPLE))
     parser_only = sorted(parser_names - set(defs))
     reader_blind = sorted(set(defs) - parser_names)
