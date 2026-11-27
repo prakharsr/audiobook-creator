@@ -30,12 +30,16 @@ RUN apt-get update && apt-get install -y \
 # cover this step; the same floor clears GHSA-4gg8-gxpx-9rph (0.11.15), GHSA-pjjw-68hj-v9mw
 # (0.11.6) and the Windows-only GHSA-2cv4-cqwr-gwf7 (0.12.18). It is a floor, not a target: the
 # next dependency scan moves it up and measures whatever it lands on.
-# Two claims about this pin are INFERRED here rather than measured, re-read 2026-11-26: that
-# 0.13.4 exports requirements.txt holding the same 197 name==version pairs as the older uv that
-# wrote it (a fresh export differs only in the -o path the generated header records), and that
-# 0.13.4 still takes the install flags below. Only a docker build settles either - the guard
-# cannot attest to the first, because it recomputes the export with whatever uv the machine
-# running it has on PATH.
+# Two claims about this pin, and they are no longer in the same state. Re-measured 2026-11-27
+# against the committed lock: 0.13.4 exports requirements.txt holding the 197 name==version pairs
+# AND the 197 `sys_platform == 'linux'` markers, byte for byte (the export was written over the
+# committed file and `git diff` came back empty), so the export equivalence is now MEASURED for
+# this pin rather than inferred. It is NOT true of the older uv: 0.8.11 - what sits on this box's
+# PATH, and what the offline guard shells out to - exports the same 197 names at the same 197
+# versions with no platform markers at all, because the revision-5 lock carries the platform
+# constraint only in its header. The guard now counts those markers on every pin line, so a
+# regeneration by a resolver that drops them reddens instead of passing every name/version check.
+# Still inferred: that 0.13.4 takes the install flags below. Only a docker build settles that.
 # The offline guard tests/test_app_dependency_lock.py reddens if this line loses its version or
 # drops below that floor.
 RUN pip install uv==0.13.4
