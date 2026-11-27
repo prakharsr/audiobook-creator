@@ -228,7 +228,11 @@ def _pin_map(text: str) -> dict[str, str]:
             raise AssertionError(
                 f"a requirements-format file pins {name} twice, at {pins[name]} and {version}: the "
                 f"guard compares one name to one version, so the winner would be decided by line "
-                f"order alone. Re-resolve the file - a pin chosen by ordering is a pin nobody chose")
+                f"order alone. Two lines for one name are also what a resolver writes when it scopes "
+                f"the package per platform by its marker, so read the two lines' markers before "
+                f"touching the order: if the platforms differ, the two versions still have to match, "
+                f"and the fix is to re-resolve the file rather than sort it. A pin chosen by ordering "
+                f"is a pin nobody chose")
         pins[name] = version
     return pins
 
@@ -512,6 +516,43 @@ def case_lock_and_install_file_agree() -> None:
             f"{REQUIREMENTS.name} mentions: the export carries no pins for a platform the manifest "
             f"resolves for, so the install file is a subset of the lock and every comparison that "
             f"walks the lock's own package list would still pass")
+
+    # The pin reader's refusal of a name pinned at two different versions decides whether every
+    # comparison in this case holds one version per distribution or whichever line came last - and
+    # it had no fixture at all, so deleting the raise left the file at 8/8 (measured 2026-11-28).
+    # Both shapes a real file can carry are driven here: two versions for one name, which is either a
+    # hand-edited duplicate or a resolver that scoped the package per platform and resolved it
+    # differently per platform; and the same version twice under two markers, which is the ordinary
+    # per-platform output and collapses here, to be caught one level up by the census count above.
+    duplicate_report = ""
+    try:
+        _pin_map("a-pkg==1.0 ; sys_platform == 'linux'\n"
+                 "a-pkg==2.0 ; sys_platform == 'darwin'\n")
+        duplicate_report = "it returned without raising"
+    except AssertionError as exc:
+        duplicate_report = str(exc)
+    if "1.0" not in duplicate_report or "2.0" not in duplicate_report:
+        raise AssertionError(
+            f"a file that pins a-pkg at two versions answered {duplicate_report!r}: the refusal has "
+            "to name the distribution and both versions, because the reader that hits it is reading "
+            "a generated file and has to be able to find the two lines")
+    if "marker" not in duplicate_report:
+        # The one word of the message this case holds, and the reason it is here: a repeat at two
+        # versions is just as often the per-platform marker shape a resolver legitimately writes as a
+        # hand edit, and a message that blames line ordering alone sends whoever hits it to the wrong
+        # cause. Asserting one term keeps the diagnosis pinned without freezing the sentence.
+        raise AssertionError(
+            f"a duplicate-version refusal that does not name the marker shape ({duplicate_report!r}) "
+            "reads as though only a hand edit can produce two lines for one name, so a reader whose "
+            "file is correct-but-scoped is sent to reorder lines instead of to the resolver")
+    collapsed = _pin_map("a-pkg==1.0 ; sys_platform == 'linux'\n"
+                         "a-pkg==1.0 ; sys_platform == 'darwin'\n")
+    if collapsed != {"a-pkg": "1.0"}:
+        raise AssertionError(
+            f"the pin reader answered {collapsed} for one name pinned at one version under two "
+            "platform markers; it has to collapse to the single entry the comparisons expect, "
+            "because the per-platform repeat is uv's normal output and reddening it here would redden "
+            "every correct export - the census count above is what catches the repeat instead")
 
     # Counted around a fresh export rather than over the temp dir as found, so a directory left
     # by another process's run cannot redden this case.
