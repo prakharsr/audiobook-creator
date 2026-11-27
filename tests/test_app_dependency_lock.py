@@ -27,7 +27,9 @@ Cases:
      stubs are in the runtime closure itself - temporalio and cohere require them -
      so they ship, which is why the dev check compares the extra's export with the
      runtime export instead of trusting the manifest's dev section. This is the
-     closure check `--no-deps` skipped.
+     closure check `--no-deps` skipped. The case also censuses the platform marker on
+     every pin line against [tool.uv].environments, because the name/version
+     comparisons strip markers and a different uv writes the same pins without them.
   2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
      environment, named either in the manifest or in the install file, which is what
      keeps the lock portable across GPUs (decision 2).
@@ -38,9 +40,11 @@ Cases:
      tool that reads the lock moves under the lock - and that tool needs its own floor because
      it verifies TLS against vendored roots, not certifi's - and the image really installs the
      exported file with `--no-deps`.
-  4. The unsatisfiable pair stays declared - the three overrides that let the image
-     install newer libraries than textract allows are still in the manifest, so a
-     future resolver run cannot quietly move six, argcomplete or docx2txt under it.
+  4. The overrides go both ways         - the four names [tool.uv].override-dependencies
+     declares are exactly the four this file names. The first three let the image install
+     newer libraries than textract allows; the fourth is the only way to ship a pdfminer whose
+     advisories are closed, and an override named by nothing can be deleted with every case
+     still green until the next resolve moves the vulnerable version back.
   5. The manifest still describes the lock - every pin the manifest declares is the
      version the lock holds, because `uv export --frozen` reads the lock as it is and
      never notices a manifest that drifted from it (measured: declaring click==99.0.0
@@ -107,9 +111,15 @@ GUARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "guards.yml"
 
 DEV_EXTRA = "dev"
 SERVING_STACK = ("torch", "torchvision", "torchaudio", "vllm", "vllm-omni")
-# The pair the shipped image has installed against textract's narrower caps since
-# 0b0b558 (2025-11-15); the override is what records that reality in the lock.
-TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt")
+# The four names `[tool.uv] override-dependencies` declares, and this list has to hold all of
+# them in both directions (see `case_textract_overrides_are_still_declared`). The first three
+# record the pair the shipped image has installed against textract's narrower caps since
+# 0b0b558 (2025-11-15) - reality, nothing else. The fourth, `pdfminer-six`, is a different kind
+# of override and the reason this list is now checked symmetrically: textract demands
+# `pdfminer.six==20191110` outright, so the only way to ship a pdfminer with its advisories
+# closed is to override that demand, and an override that no case names can be deleted without
+# anything reddening until the next resolve puts the vulnerable version back.
+TEXTRACT_OVERRIDES = ("six", "argcomplete", "docx2txt", "pdfminer-six")
 # A floor for the uv the image installs, and the reason is an advisory, not a preference: uv
 # verifies TLS against its own vendored webpki-root-certs bundle instead of certifi, and every
 # release before 0.13.4 trusts the emSign ECC Root CA - G3 whose intermediate CA keys were
@@ -147,6 +157,28 @@ def _requirements_entries() -> dict[str, str]:
         version = version.split(";", 1)[0].strip()
         entries[_normalized(name)] = version
     return entries
+
+
+def _requirements_marker_census(text: str, expected_marker: str) -> tuple[int, list[str]]:
+    """(pinned lines in `text`, the pinned names whose line does not carry `expected_marker`).
+
+    A pin line with no platform marker is the failure this counts. uv writes one marker per line
+    from the lock's `resolution-markers` header, and a resolver that reads that header
+    differently writes the same pins at the same versions with no markers at all - a difference
+    no name/version comparison can see, and one `--no-deps` in the image would hide completely.
+    """
+    pins = 0
+    unmarked: list[str] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if "==" not in line:
+            continue
+        name, _, rest = line.partition("==")
+        pins += 1
+        marker = rest.split(";", 1)[1] if ";" in rest else ""
+        if expected_marker not in marker:
+            unmarked.append(_normalized(name))
+    return pins, unmarked
 
 
 def _uv_export(include_dev: bool) -> dict[str, str]:
@@ -245,6 +277,54 @@ def case_lock_and_install_file_agree() -> None:
             f"{REQUIREMENTS.name} lost the uv export banner: the file is being hand-edited "
             f"again, which is how the closure stopped matching the lock in the first place"
         )
+
+    # The platform markers, derived from the manifest rather than hardcoded: uv writes one per
+    # pin line from the lock's `resolution-markers` header, and which uv writes the file decides
+    # whether they appear. Measured 2026-11-27 against the committed lock: `uv 0.13.4` (the
+    # version the image pins) reproduces this `requirements.txt` byte-for-byte, while `uv 0.8.11`
+    # - the version on this box's PATH, and the one `_uv_export` above shells out to - emits the
+    # same 197 names at the same 197 versions with ZERO platform markers. Every comparison above
+    # strips everything after `;`, so all of them pass either way; this census is what pins the
+    # difference down.
+    environments = tomllib.loads(PYPROJECT.read_text(encoding="utf-8")).get(
+        "tool", {}).get("uv", {}).get("environments", [])
+    if not environments:
+        raise AssertionError(
+            "[tool.uv].environments is gone or empty, so nothing scopes the lock to the image's "
+            "platform and this census has nothing to check the install file against - the "
+            "markers on each pin line are all that stops a non-linux `pip install -r` from being "
+            "handed linux-only wheels")
+    control_pins, control_unmarked = _requirements_marker_census(
+        "a-pkg==1.0 ; sys_platform == 'linux'\n"
+        "b-pkg==2.0\n"
+        "c-pkg==3.0 ; sys_platform == 'win32'\n"
+        "    # via a-pkg\n",
+        "sys_platform == 'linux'")
+    if (control_pins, control_unmarked) != (3, ["b-pkg", "c-pkg"]):
+        raise AssertionError(
+            f"the marker census miscounted its own control: "
+            f"{(control_pins, control_unmarked)}, expected (3, ['b-pkg', 'c-pkg']). A marked pin "
+            f"must count as marked, a pin with no marker and a pin with the wrong platform must "
+            f"both be reported, and an indented `# via` comment must not count as a pin - "
+            f"otherwise the live check below reports a clean install file whatever it does")
+    for marker in environments:
+        pins, unmarked = _requirements_marker_census(
+            REQUIREMENTS.read_text(encoding="utf-8"), str(marker))
+        if pins != len(entries):
+            raise AssertionError(
+                f"the marker census counts {pins} pinned lines while the lock comparison counted "
+                f"{len(entries)}: the two readers disagree about what a pin line is, so one of "
+                f"them skips lines and the census is checking part of the file")
+        if unmarked:
+            raise AssertionError(
+                f"{len(unmarked)} of {pins} pinned lines in {REQUIREMENTS.name} carry no "
+                f"`{marker}` marker, although [tool.uv].environments resolves this lock for that "
+                f"platform alone: {unmarked[:12]}. The image installs from this file with "
+                f"`--no-deps` and would not notice, but the markers are what stop any other "
+                f"`pip install -r` from being handed linux-only wheels, and a resolver that reads "
+                f"the lock's `resolution-markers` header differently writes these same pins "
+                f"without them - which every name/version check above passes. Regenerate with the "
+                f"uv the image pins, not the one on PATH")
 
     # Counted around a fresh export rather than over the temp dir as found, so a directory left
     # by another process's run cannot redden this case.
@@ -659,8 +739,26 @@ def case_textract_overrides_are_still_declared() -> None:
         raise AssertionError(
             f"the textract pin conflicts are no longer overridden for {missing}: the "
             f"resolver now refuses the set the image has installed since 2025-11-15, so a "
-            f"`uv lock` will quietly move six / argcomplete / docx2txt to versions older "
-            f"than the ones every other package in this image already runs on"
+            f"`uv lock` will quietly move those packages back to the versions textract "
+            f"demands - older than the ones the rest of this image runs on for the first "
+            f"three, and for pdfminer-six back to the release that carries the advisories "
+            f"its bump landed to clear"
+        )
+    # The other direction, and the one that mattered when the pdfminer-six CVE override was
+    # added: an override the manifest declares but this list does not name is protected by
+    # nothing, because every other case reads the LOCK, and a lock keeps the overridden version
+    # long after the override that produced it is gone. Deleting such an override leaves all the
+    # other cases green and moves the package back on the next `uv lock` - which for pdfminer-six
+    # means back to the version that carries the advisories the bump landed to clear.
+    unrecorded = sorted(overrides - {name.lower() for name in TEXTRACT_OVERRIDES})
+    if unrecorded:
+        raise AssertionError(
+            f"[tool.uv] override-dependencies declares {unrecorded}, which "
+            f"TEXTRACT_OVERRIDES does not name, so no case fails if that override is deleted: "
+            f"the lock still pins the overridden version, every other case compares against the "
+            f"lock, and the next `uv lock` silently resolves the package back to whatever its "
+            f"consumer demands. Add the name to TEXTRACT_OVERRIDES with the reason the override "
+            f"exists, or delete the override deliberately"
         )
 
 
