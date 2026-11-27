@@ -102,6 +102,14 @@ SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 ENV_SAMPLE = REPO_ROOT / ".env_sample"
 
 # Step 0's rule: a value is withheld only when the name's last component is a credential word.
+# The limit is the naming convention, and no case here can police it: a secret named outside the
+# convention - a `QWEN3_TTS_BEARER`, say - is one both the runbook's sed and this regex let through,
+# so the case prints ok while the snapshot carries the value in cleartext, and an operator who
+# redacted such a name in the sed would instead redden the keeps-non-credential-knobs half.
+# Measured 2026-11-28 over `.env_sample` with the filter step 0 now ships: 6 credentials withheld,
+# 58 knobs kept, every credential today named `*_API_KEY`. Step 0 greps every defined name, so that
+# convention now stands in front of every line of the snapshot, not the 45 the old prefix list let
+# through - widening what reaches the log dir is a decision about this line.
 CREDENTIAL_NAME_RE = re.compile(r"(?:\A|[A-Z0-9_]+_)(?:KEY|TOKEN|SECRET|PASSWORD)\Z")
 # The substring a count knob can share with a credential (MAX_NEW_TOKENS) without being one.
 CREDENTIAL_SUBSTRING_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
@@ -161,7 +169,10 @@ PREVIOUS_PLAIN_NAMES = [
 # the only thing that invalidates a stale character map, and no session can open .env: a value the
 # snapshot does not carry is a value no later session can explain a mismatch with. Case 2 now
 # cross-checks these names against .env_sample, because they are fed to grep as their own stdin and
-# a stale name matches itself.
+# a stale name matches itself. What the list cannot do is grow itself: a knob the runbook's prose
+# *adds* never enters it, so the keeping-half can only lose names, never gain them - the cross-check
+# proves every name here is defined, never that this list is complete. A new knob needs a line here
+# by hand until something builds the list out of the runbook's own prose.
 KNOBS_THE_RUN_READS = [
     "TTS_MODEL",
     "QWEN3_TTS_DEPLOY_PROFILE",
@@ -808,24 +819,32 @@ def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
     """`&&`, `||` and `;` join pipelines into one line the operator pastes as one command, but each
     half of a filter still has to come from the pipeline that writes the snapshot file.
 
-    A fence holding one line - `grep .env` for its own purposes, then the snapshot pipeline after an
-    `&&` - carries a grep, a sed and the target, so a reader that folds lines but not command lists
+    A fence holding one line - `grep .env` for its own purposes, then the snapshot pipeline after a
+    joiner - carries a grep, a sed and the target, so a reader that folds lines but not command lists
     takes the first segment's grep with the second segment's sed and reports a filter the document
     ships nowhere, which both step-0 cases then assert about (measured 2026-11-27 on the pre-fix
-    reader, which answered `^(MAX_CONTEXT_LINES)=` for exactly this document)."""
+    reader, which answered `^(MAX_CONTEXT_LINES)=` for exactly this document).
+
+    Every joiner `_split_command_list` claims to split on is run through here, not just `&&`: a
+    control that injects one spelling leaves the other two branches of that splitter with no fixture,
+    and the branch count is what a later reader trusts (measured 2026-11-27 - deleting the `;` branch
+    or narrowing the two-token test to `&&` alone left this file green while the module docstring,
+    `_shell_commands` and this splitter's own comment all still promised three)."""
     text = _handoff_text()
     live = snapshot_filters(text)
-    line = (f"grep -E '{SAME_LINE_NOISE_GREP}' .env && "
-            f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{SNAPSHOT_STEP_SED}' "
-            f"| tee ~/tts_bump_logs/{SNAPSHOT_TARGET}")
-    doctored = text + "\n```bash\n" + line + "\n```\n\n"
     expected = [(SAME_LINE_SNAPSHOT_GREP, SNAPSHOT_STEP_SED)]
-    seen = snapshot_filters(doctored)
-    if seen != live + expected:
-        raise AssertionError(
-            f"two pipelines folded onto one line answer {seen}, expected {live + expected}: the "
-            "snapshot step's own grep was traded for the neighbouring pipeline's, so the step-0 "
-            "cases would redact a file the runbook never tells anyone to write")
+    for joiner in ("&&", "||", ";"):
+        line = (f"grep -E '{SAME_LINE_NOISE_GREP}' .env {joiner} "
+                f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{SNAPSHOT_STEP_SED}' "
+                f"| tee ~/tts_bump_logs/{SNAPSHOT_TARGET}")
+        doctored = text + "\n```bash\n" + line + "\n```\n\n"
+        seen = snapshot_filters(doctored)
+        if seen != live + expected:
+            raise AssertionError(
+                f"two pipelines folded onto one line and joined with {joiner!r} answer {seen}, "
+                f"expected {live + expected}: the snapshot step's own grep was traded for the "
+                "neighbouring pipeline's, so the step-0 cases would redact a file the runbook never "
+                "tells anyone to write")
 
 
 def control_snapshot_filters_never_pair_two_commands() -> None:
