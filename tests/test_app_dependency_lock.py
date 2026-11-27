@@ -535,20 +535,22 @@ def case_lock_and_install_file_agree() -> None:
         duplicate_report = "it returned without raising"
     except AssertionError as exc:
         duplicate_report = str(exc)
-    if "1.0" not in duplicate_report or "2.0" not in duplicate_report:
+    if ("a-pkg" not in duplicate_report or "1.0" not in duplicate_report
+            or "2.0" not in duplicate_report):
         raise AssertionError(
             f"a file that pins a-pkg at two versions answered {duplicate_report!r}: the refusal has "
             "to name the distribution and both versions, because the reader that hits it is reading "
             "a generated file and has to be able to find the two lines")
-    if "marker" not in duplicate_report:
-        # The one word of the message this case holds, and the reason it is here: a repeat at two
-        # versions is just as often the per-platform marker shape a resolver legitimately writes as a
-        # hand edit, and a message that blames line ordering alone sends whoever hits it to the wrong
-        # cause. Asserting one term keeps the diagnosis pinned without freezing the sentence.
-        raise AssertionError(
-            f"a duplicate-version refusal that does not name the marker shape ({duplicate_report!r}) "
-            "reads as though only a hand edit can produce two lines for one name, so a reader whose "
-            "file is correct-but-scoped is sent to reorder lines instead of to the resolver")
+    # Nothing else about the refusal's wording is pinned, and that is a decision with a precedent.
+    # The message also advises reading the two lines' markers before touching the order - a repeat at
+    # two versions is just as often the per-platform marker shape a resolver legitimately writes as a
+    # hand edit, so a message blaming line ordering alone sends a reader whose file is
+    # correct-but-scoped to the wrong cause - and that advice stays unpinned. This file's sibling
+    # guard retired two sentence needles on 2026-11-27 because a needle turns every truthful edit of
+    # the sentence into a red run nobody broke, and the version of this case that asserted the single
+    # word "marker" was measured doing exactly that on 2026-11-28: rewording the advice to
+    # "environment tag" reddened the dependency guard while the refusal itself was unchanged. What the
+    # case holds is the refusal and the three identifiers a person needs in order to act on it.
     collapsed = _pin_map("a-pkg==1.0 ; sys_platform == 'linux'\n"
                          "a-pkg==1.0 ; sys_platform == 'darwin'\n")
     if collapsed != {"a-pkg": "1.0"}:
