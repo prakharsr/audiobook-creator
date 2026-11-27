@@ -7,6 +7,8 @@ against temp map + jsonl fixtures, with only the leaf LLM function
 this is a standalone assert script).
 
 Run from the repo root:  .venv/bin/python tests/test_voice_design_parallel.py
+(the six cases are registered in `CASES`; the driver prints one line per case and an
+`N/N cases passed` tally and exits 1 on any failure, the shape its five siblings print)
 
 Cases:
   1. All designs generated & written back to the character map
@@ -160,7 +162,6 @@ def case_1_all_generated():
         assert any("Voice design generation complete" in u for u in updates), \
             "no completion update yielded"
         assert len(RUN["seen"]) == len(MIXED_CHARS), "LLM call count != character count"
-    print("case 1 PASS: all designs generated and written back")
 
 
 def case_2_same_gender_context():
@@ -170,7 +171,6 @@ def case_2_same_gender_context():
         drive(map_path, jsonl_path)
         assert_context_is_same_gender_prefix(RUN["seen"], "male", MIXED_CHARS)
         assert_context_is_same_gender_prefix(RUN["seen"], "female", MIXED_CHARS)
-    print("case 2 PASS: each call sees exactly the earlier same-gender designs, in order")
 
 
 def case_3_cross_gender_concurrency():
@@ -180,7 +180,6 @@ def case_3_cross_gender_concurrency():
         drive(map_path, jsonl_path)
         assert RUN["overlaps_both_genders"], \
             "no male/female calls ran in flight simultaneously - no parallelism"
-    print("case 3 PASS: male and female chains ran concurrently")
 
 
 def case_4_concurrency_bound():
@@ -193,7 +192,6 @@ def case_4_concurrency_bound():
             f"in-flight {RUN['max_total_in_flight']} exceeded cap {cap}"
         assert RUN["max_total_in_flight"] == min(cap, 2), \
             f"expected peak concurrency {min(cap, 2)}, got {RUN['max_total_in_flight']}"
-    print(f"case 4 PASS: in-flight never exceeded the cap of {cap}")
 
 
 def case_5_failure_isolation():
@@ -224,12 +222,14 @@ def case_5_failure_isolation():
         scores = read_map(map_path)
         assert any("Warning: no design returned for 'ginny'" in u for u in updates), \
             "None return was not surfaced as a warning update"
-        assert not scores["ginny"].get("voice_design_instruction")
-        assert all(scores[n].get("voice_design_instruction") for n, _ in MIXED_CHARS if n != "ginny")
+        assert not scores["ginny"].get("voice_design_instruction"), \
+            "a returned-None failure must not get a design"
+        assert all(scores[n].get("voice_design_instruction")
+                   for n, _ in MIXED_CHARS if n != "ginny"), \
+            "a returned-None failure must not stop the other characters"
         hermione_ctx = [ev[1] for ev in RUN["seen"] if ev[0] == "hermione"][0]
         assert hermione_ctx == [], \
             f"hermione's context should be empty (ginny returned None), got {hermione_ctx}"
-    print("case 5 PASS: failures (raised and None) are isolated, rest completes, map written")
 
 
 def case_6_single_gender():
@@ -237,21 +237,57 @@ def case_6_single_gender():
     with tempfile.TemporaryDirectory() as tmpdir:
         map_path, jsonl_path = make_fixtures(tmpdir, MALE_ONLY_CHARS)
         drive(map_path, jsonl_path)
-        assert not RUN["overlaps_both_genders"]
+        assert not RUN["overlaps_both_genders"], \
+            "a single-gender book has no other gender to overlap with"
         assert RUN["max_total_in_flight"] == 1, \
             "a single-gender book must stay fully sequential"
         assert_context_is_same_gender_prefix(RUN["seen"], "male", MALE_ONLY_CHARS)
-    print("case 6 PASS: single-gender book runs one sequential chain")
+
+
+CASES = [
+    ("case 1: every character gets a design written back, one LLM call each",
+     case_1_all_generated),
+    ("case 2: each call sees exactly the earlier same-gender designs, in order",
+     case_2_same_gender_context),
+    ("case 3: a male and a female chain are in flight together",
+     case_3_cross_gender_concurrency),
+    ("case 4: in-flight LLM calls never exceed the semaphore cap",
+     case_4_concurrency_bound),
+    ("case 5: raised and returned-None failures are isolated, survivors complete",
+     case_5_failure_isolation),
+    ("case 6: a single-gender book runs one sequential chain",
+     case_6_single_gender),
+]
 
 
 def main():
-    case_1_all_generated()
-    case_2_same_gender_context()
-    case_3_cross_gender_concurrency()
-    case_4_concurrency_bound()
-    case_5_failure_isolation()
-    case_6_single_gender()
-    print("\nALL VOICE DESIGN PARALLEL TESTS PASSED")
+    """Run every case, print one line each, and exit 1 unless all of them passed.
+
+    One try/except per case and a tally, the shape the other five guards print: the
+    driver used to call the six cases bare, so the first failure ended the file and a CI
+    red showed one traceback where its siblings show `N/N` - the later cases never ran to
+    say whether they broke too.
+
+    The cases are `assert` statements, which an optimising interpreter strips: under
+    `-O` every case would report ok having compared nothing, so the run refuses rather
+    than printing a green tally for a file with no checks in it."""
+    if not __debug__:
+        raise SystemExit("run this file without -O: its cases are `assert` statements, "
+                         "which an optimising interpreter strips out")
+    results = []
+    for label, fn in CASES:
+        try:
+            fn()
+            results.append((label, True))
+            print(f"  ok    {label}")
+        except Exception as exc:  # noqa: BLE001 - report every failure, don't mask it
+            results.append((label, False))
+            print(f"  FAIL  {label}: {exc}")
+    passed = sum(1 for _, ok in results if ok)
+    print(f"\n{passed}/{len(results)} cases passed")
+    if passed != len(results):
+        raise SystemExit(1)
+    print("All voice design parallel cases passed.")
 
 
 if __name__ == "__main__":
