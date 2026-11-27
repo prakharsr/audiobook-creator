@@ -57,8 +57,9 @@ jobs:
         run: uv sync --locked --extra dev
 
       # Run from the repo root: the guards resolve the repo through their own `sys.path` inserts,
-      # one shells out to `git ls-files` (present on the runner), and none reads a `.env` file -
-      # `.env_sample` and the tracked docs are all they need. Each step is one guard, so a failure
+      # more than one of them shells out to `git ls-files` (present on the runner), and none reads
+      # a `.env` file - `.env_sample` and the tracked docs are all they need. Each step is one
+      # guard, so a failure
       # names the guard without reading a log. `uv` on PATH is load-bearing for a guard, not only
       # for the step above: the app-dependency guard fails outright when `shutil.which("uv")` is
       # None and then regenerates the export with `uv export --frozen`, so the pip install is part
