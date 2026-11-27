@@ -264,7 +264,8 @@ Repository = "https://github.com/prakharsr/audiobook-creator"
 Issues = "https://github.com/prakharsr/audiobook-creator/issues"
 
 [project.optional-dependencies]
-# Only ruff leaves the runtime image - it is a linter nothing in this repo invokes. The
+# Only ruff leaves the runtime image - it is a linter the image never needs: the guard workflow
+# (.github/workflows/guards.yml) runs it with the dev extra, outside the runtime install. The
 # types-* stubs are read only by a type checker, but temporalio and cohere declare them, so
 # uv puts them in the locked runtime closure and the image installs them (requirements.txt
 # carries both, "via temporalio" and "via cohere"). This extra asks for them as well; it
