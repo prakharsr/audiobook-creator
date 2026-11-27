@@ -40,9 +40,14 @@ from utils.llm_settings import (
     AUDIO_QUALITY_MAX_RETRIES,
     BASE_DELAY,
     MAX_DELAY,
-    LLM_TIMEOUT,
     TTS_TIMEOUT,
 )
+# `LLM_TIMEOUT` is read through the module, not imported by name: the character-ID
+# run fingerprint hashes this file's `timeout` value, so the request body and the
+# hash must resolve the same declaration. An import-time copy here plus another in
+# a caller is two values for one knob, and the fingerprint can only ever hash one
+# of them - a run could then carry a timeout the map was not fingerprinted against.
+from utils import llm_settings
 
 load_dotenv()
 
@@ -208,7 +213,7 @@ def build_model_settings(task_type="general", reasoning_effort=None):
     return {
         "temperature": sampling["temperature"],
         "top_p": sampling["top_p"],
-        "timeout": LLM_TIMEOUT,
+        "timeout": llm_settings.LLM_TIMEOUT,
         "extra_body": extra_body,
     }
 
@@ -219,7 +224,7 @@ async def check_if_llm_is_up(async_openai_client, model_name):
             messages=[
                 {"role": "user", "content": "Hello, this is a health test. Reply with any word if you're working."}
             ],
-            timeout=LLM_TIMEOUT,
+            timeout=llm_settings.LLM_TIMEOUT,
             extra_body=get_thinking_extra_body()
         )
         

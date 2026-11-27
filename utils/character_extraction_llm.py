@@ -45,7 +45,6 @@ from utils.llm_settings import (
     NAME_MAX_EDIT_DISTANCE,
     NAME_ABBREVIATION_MIN_TOKEN_LENGTH,
     CHAR_ID_CHECKPOINT_FLUSH_EVERY,
-    LLM_TIMEOUT,
     deterministic_rng_seed,
 )
 from utils.prompts import (
@@ -974,7 +973,7 @@ async def disambiguate_character_name(
         char_name, candidate_keys, character_map, batch_text, book_text
     )
 
-    settings = {**build_model_settings("deterministic"), "timeout": LLM_TIMEOUT}
+    settings = build_model_settings("deterministic")
     cache_key = hashlib.sha256(
         json.dumps(
             {
@@ -1098,7 +1097,7 @@ async def consolidate_character_descriptions(
             continue
         entry = character_map[name]
         user_prompt = build_consolidation_user_prompt(entry)
-        settings = {**build_model_settings("deterministic"), "timeout": LLM_TIMEOUT}
+        settings = build_model_settings("deterministic")
         cache_key = hashlib.sha256(
             json.dumps(
                 {

@@ -52,7 +52,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 import utils.character_extraction_llm as cel
-import utils.llm_utils as llm_utils
+import utils.llm_settings as llm_settings
 from utils.character_extraction_llm import (
     CharacterExtractionResult,
     CharacterInfo,
@@ -630,21 +630,27 @@ def case23_consolidation_prompt_pins_entry_and_version():
 
 def case24_fingerprint_invalidates_on_a_timeout_move():
     """Case 24: the run fingerprint hashes the whole `build_model_settings` dict,
-    and that dict carries `timeout` (LLM_TIMEOUT from the central settings), so
-    raising a timeout invalidates every existing character map with no prompt,
-    model or book moved to explain it. `char_id_fingerprint`'s docstring states
-    that consequence and the key's keeper-the-alternative trade; before this case
-    nothing in the suite held either - dropping `timeout` from the settings dict
-    left the file green (measured 2026-11-28), which is the day a real sampling
-    change could reuse an old map in silence."""
+    and that dict carries `timeout`, resolved from the central settings
+    declaration, so raising a timeout invalidates every existing character map
+    with no prompt, model or book moved to explain it. `char_id_fingerprint`'s
+    docstring states that consequence and the key's keeper-the-alternative trade;
+    before this case nothing in the suite held either - dropping `timeout` from
+    the settings dict left the file green (measured 2026-11-28), which is the day
+    a real sampling change could reuse an old map in silence.
+
+    The knob is moved at `utils.llm_settings`, not at a consumer's import-time
+    copy: the declaration is the seam the operator edits through `.env`, while a
+    consumer's copy is an implementation detail that a legal refactor may move,
+    and a case pinned to the copy reddens on the refactor while the behavior it
+    guards has not changed."""
     text, model = "fingerprint book text", "canned-model"
     fp_before = cel.char_id_fingerprint(text, model)
-    saved_timeout = llm_utils.LLM_TIMEOUT
-    llm_utils.LLM_TIMEOUT = saved_timeout + 1
+    saved_timeout = llm_settings.LLM_TIMEOUT
+    llm_settings.LLM_TIMEOUT = saved_timeout + 1
     try:
         fp_moved = cel.char_id_fingerprint(text, model)
     finally:
-        llm_utils.LLM_TIMEOUT = saved_timeout
+        llm_settings.LLM_TIMEOUT = saved_timeout
     assert fp_before != fp_moved, (
         "[case24] the fingerprint must move when LLM_TIMEOUT moves: build_model_settings puts "
         f"`timeout` in the dict the payload hashes twice ({fp_before[:12]} == {fp_moved[:12]}), so a "
