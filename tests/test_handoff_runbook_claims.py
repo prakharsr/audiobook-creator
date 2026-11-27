@@ -1023,16 +1023,25 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     # is the state where an indented credential reaches the `sed` in cleartext or a live knob leaves
     # the snapshot unmentioned. One distinct name per spelling, so a name that becomes visible to one
     # side cannot hide behind another spelling of a name both sides already select.
+    #
+    # The fifth arm is a name written in lower case, and it pins the character class rather than the
+    # shape. Every name in `.env_sample` and every name the probe above carries is upper case, so a
+    # grep widened to `[A-Za-z0-9_]` matched this control on all 64 names (measured 2026-11-28) while
+    # the two sides had stopped keying on one class: the widened grep hands a `guard_lower_api_key=`
+    # line to a `sed` anchored on upper case, which has no credential rule to withhold it with, so the
+    # secret goes into `~/tts_bump_logs/` in cleartext with the whole file green.
     shape_probe = ("GUARD_SHAPE_A=plain\n  GUARD_SHAPE_B=indented\n"
-                   "export GUARD_SHAPE_C=exported\nGUARD_SHAPE_D = spaced\n")
+                   "export GUARD_SHAPE_C=exported\nGUARD_SHAPE_D = spaced\n"
+                   "guard_shape_e_api_key=lowercase\n")
     probe_grep = sorted({line.split("=", 1)[0] for line in
                          _run_step0_pipeline(live_grep, "s/$//", shape_probe).splitlines()})
     probe_reader = sorted({name for name, _ in ENV_DEFINITION_RE.findall(shape_probe)})
     if probe_grep != probe_reader:
         raise AssertionError(
             f"over {shape_probe!r} step 0's grep selects {probe_grep} and this file's name reader "
-            f"selects {probe_reader}. The two are meant to key on one shape - a name at column 0 with "
-            "its `=` immediately after - and a one-sided move is what turns the snapshot into a "
+            f"selects {probe_reader}. The two are meant to key on one shape - an upper-case name at "
+            "column 0 with its `=` immediately after - and a one-sided move is what turns the "
+            "snapshot into a "
             "cleartext copy (grep wider) or a record missing a live knob (grep narrower) with every "
             "case green.")
     parser_names = set(dotenv_values(ENV_SAMPLE))
