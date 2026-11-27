@@ -78,13 +78,19 @@ Cases:
      (0.13.4), a manifest `version` bump with `uv.lock` untouched passes `uv sync --frozen
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
-     `environments`, whatever the resolver adds). The job also has to name every tracked guard
+     `environments`, whatever the resolver adds). The job also installs uv itself, and the same
+     advisory floor that holds the image's uv (case 3) is applied to that step here by the same
+     reader: uv is what fetches the locked set and validates the TLS of every wheel it downloads,
+     and the step is not a Dockerfile `RUN`, so the image check never saw it and the two copies of
+     the pin could move apart with every case green. The job also has to name every tracked guard
      under `tests/` - a tracked `.py` there whose top-level statements hold a
-     `__name__ == "__main__"` comparison: a module-level `if`, an `elif` arm of one, or such an
-     `if` inside a module-level `try:` body or one of its `except` handlers, and the same for a
-     `try` nested in one of those. The walk stops there (measured 2026-11-27 against a copy of
-     `_driver_candidate_statements`): a driver wrapped in an `if` body, an `elif` body, a `with`
-     or a loop body classifies as a helper module and demands no step, so those placements are the
+     `__name__ == "__main__"` comparison: a module-level `if` (its `else:` arm too - `elif` and
+     `else` both live in `orelse`), an `elif` arm of one, or such an
+     `if` inside a module-level `try:` body, one of its `except` handlers, or a `try` nested in one
+     of those. The walk stops there (measured 2026-11-27 against a copy of
+     `_driver_candidate_statements`): a driver wrapped in an `if` body, an `elif` body, a `with`, a
+     loop or `match` body, or in a `try:`'s `else:` or `finally:` arm, classifies as a helper
+     module and demands no step, so those placements are the
      fail-open edge of this case, not covered ones. That driver is what makes the file runnable
      and is the only thing a workflow step could point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
@@ -647,6 +653,26 @@ def _uv_install_of(run_body: str) -> tuple[bool, list[str]]:
         if _UV_TARGET_RE.search(tail):
             return True, _UV_PIN_RE.findall(tail)
     return False, []
+
+
+def _uv_install_state_of_command(command: str) -> str:
+    """`not_uv`, `unpinned`, `below`, `unreadable` or `ok` for one shell command that might
+    install uv, read by the same reader and the same advisory floor as the image's RUN lines.
+
+    The guard job installs uv itself in a `run:` step before it builds the environment, and that
+    step is not a Dockerfile `RUN`, so `_build_toolchain_problems` (which is fed the Dockerfile
+    alone, measured 2026-11-27) never saw it: the job could have dropped to the box's 0.8.11 with
+    every case here green, while that uv is the tool which fetches and validates every wheel the
+    guards then run against."""
+    is_uv, pins = _uv_install_of(command)
+    if not is_uv:
+        return "not_uv"
+    if not pins:
+        return "unpinned"
+    states = {_uv_pin_state(pin) for pin in pins}
+    if "below" in states:
+        return "below"
+    return "unreadable" if "unreadable" in states else "ok"
 
 
 def _build_toolchain_problems(dockerfile: str) -> list[str]:
@@ -1532,6 +1558,38 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             f"`--frozen` at exit 0 and fails `--locked` at exit 1), so the set the guards ran "
             f"against is one nothing chose; add `--locked` to that step, or a `uv lock --check` "
             f"step before it")
+    # The job installs uv itself before that sync, and the floor which holds the image's uv has to
+    # hold this step too: uv is what fetches the locked set and validates the TLS of every wheel it
+    # downloads, and uv before the floor verifies that TLS against a vendored copy of the root
+    # certificates which still trusts the compromised emSign intermediate (GHSA-hq85-5cpj-mr62).
+    # The reader is controlled on synthetic commands first, because the shipped workflow holds only
+    # the one legal spelling and nothing else in this case would notice a reader that missed the
+    # step entirely.
+    for fixture, expected in (
+        ("python -m pip install --no-cache-dir uv==0.8.11", "below"),
+        ("python -m pip install uv==0.13.4rc1", "below"),
+        ("pip install uv", "unpinned"),
+        ("python -m pip install --no-cache-dir uv==0.13.4", "ok"),
+        ("pip install uv==0.14.0rc1", "ok"),
+        ("uv sync --locked --extra dev", "not_uv"),
+        ("python -m pip install --no-cache-dir ruff", "not_uv"),
+    ):
+        seen = _uv_install_state_of_command(fixture)
+        if seen != expected:
+            raise AssertionError(
+                f"the job's uv-install reader classified {fixture!r} as {seen!r}, expected "
+                f"{expected!r}. A uv install the reader misses is a floor nothing enforces: the job "
+                f"then resolves the lock with a uv the image's own pin exists to exclude")
+    bad = {c: _uv_install_state_of_command(c) for c in commands
+           if _uv_install_state_of_command(c) in ("below", "unpinned", "unreadable")}
+    if bad:
+        floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
+        raise AssertionError(
+            f"{GUARDS_WORKFLOW.relative_to(REPO_ROOT)} installs uv as {bad}, while the image is held "
+            f"at a uv at or above {floor} because every uv before it validates TLS against vendored "
+            "roots that include the compromised emSign intermediate (GHSA-hq85-5cpj-mr62). The job "
+            "downloads the whole locked set with that tool, so the advisory the image pin escapes "
+            f"runs in the job anyway; pin the step to uv=={floor} or above, as the Dockerfile does")
     # A guard step disabled by a comment must not count as wired, and the reader that decides that
     # has to be controlled on a synthetic job before it is trusted on the real one: the shipped
     # workflow holds no commented-out guard, so nothing else in this case would notice a reader
