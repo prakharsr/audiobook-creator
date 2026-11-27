@@ -84,13 +84,18 @@ PIECEWISE_VARIABLE = "stages[0].compilation_config.cudagraph_mode"
 CODEC_STREAMING = "connectors.connector_of_shared_memory.extra.codec_streaming"
 PREFIX_GRAPHS_VARIABLE = (
     "connectors.connector_of_shared_memory.extra.code_predictor_prefix_graphs")
-# (probe profile, the profile it was forked from, the one leaf the probe moves). Every inherited
-# leaf is part of the comparison, which is why a silent deletion of one of them is a finding:
-# nothing at run time changes when a key no pairing reads goes missing, and the probe quietly
-# stops measuring one thing.
+# (probe profile, the profile it was forked from, the one leaf the probe moves, and the value the
+# probe was built to put there). Every inherited leaf is part of the comparison, which is why a
+# silent deletion of one of them is a finding: nothing at run time changes when a key no pairing
+# reads goes missing, and the probe quietly stops measuring one thing.
+#
+# The value is carried here and asserted, not left to the difference check: `dual_gpu` states no
+# `cudagraph_mode` at all and runs the O2 default, so a probe that wrote `FULL_AND_PIECEWISE` into
+# that key would differ from its base, pass a difference-only check, and be the base profile under a
+# probe's name - the readout the probe exists to avoid (measured 2026-11-27 on a doctored copy).
 PROBE_PROFILES = (
-    (DUAL_GPU_PIECEWISE, DUAL_GPU, PIECEWISE_VARIABLE),
-    (DUAL_GPU_PIECEWISE_NOGPG, DUAL_GPU_PIECEWISE, PREFIX_GRAPHS_VARIABLE),
+    (DUAL_GPU_PIECEWISE, DUAL_GPU, PIECEWISE_VARIABLE, "PIECEWISE"),
+    (DUAL_GPU_PIECEWISE_NOGPG, DUAL_GPU_PIECEWISE, PREFIX_GRAPHS_VARIABLE, False),
 )
 
 EXPECTED_PIN = "v2"
@@ -123,6 +128,22 @@ def _undeclared_differences(base: dict, variant: dict, declared: set[str]) -> li
     """Every way a probe profile has moved away from the profile it was forked from, except the
     variable or variables it was built to change."""
     return [path for path in _differing_leaves(base, variant) if path not in declared]
+
+
+def _probe_value_problem(variant: dict, variable: str, expected) -> str | None:
+    """Why moving the declared leaf is not enough: a probe is its value, not its difference.
+
+    A probe whose base profile states the leaf nowhere runs the server's default there, so writing
+    that default into the probe registers as a difference from the base while leaving the launched
+    engine configured exactly as the base would configure it - the probe answers a different
+    question than the one its name records. The type test is part of it: YAML `0` compares equal to
+    Python `False`, and a probe whose boolean leaf became a number is not measuring the boolean."""
+    if variable not in variant:
+        return f"{variable} is absent from the probe"
+    seen = variant[variable]
+    if seen != expected or type(seen) is not type(expected):
+        return f"holds {seen!r}, not {expected!r}"
+    return None
 
 
 def _pin_problems(doc) -> list[str]:
@@ -251,7 +272,7 @@ def case_nostream_profile_still_isolates_something() -> None:
 
 
 def case_piecewise_profile_isolates_one_variable() -> None:
-    for probe, base_path, variable in PROBE_PROFILES:
+    for probe, base_path, variable, expected in PROBE_PROFILES:
         if not (probe.exists() and base_path.exists()):
             raise AssertionError(f"{probe.name} and/or {base_path.name} profile is missing")
         base = _leaf_paths(yaml.safe_load(base_path.read_text(encoding="utf-8")))
@@ -274,6 +295,30 @@ def case_piecewise_profile_isolates_one_variable() -> None:
                 f"{probe.name} no longer differs from {base_path.name} at {variable}, so launching "
                 f"it measures the profile it was forked from under a probe's name - decide on "
                 f"purpose whether to retire it with the question it was built for.")
+        problem = _probe_value_problem(variant, variable, expected)
+        if problem:
+            raise AssertionError(
+                f"{probe.name} moves {variable} away from {base_path.name}, but {problem} - the "
+                f"value is what the probe was built to ask about, so launching it answers a "
+                f"different question than the one its name records (the base profile states no "
+                f"{variable.split('.')[-1]} at all and runs the server's default, so writing that "
+                "default into the probe looks like a difference and measures nothing).")
+
+    # The rule on documents the six shipped files cannot show: the probe moves the leaf to the
+    # value it was built for, holds its base's effective setting instead, or loses the leaf.
+    value_controls = {
+        "moves the leaf to the tested value": ({PIECEWISE_VARIABLE: "PIECEWISE"}, None),
+        "differs from the base but holds the base's default": (
+            {PIECEWISE_VARIABLE: "FULL_AND_PIECEWISE"}, "holds 'FULL_AND_PIECEWISE', not 'PIECEWISE'"),
+        "leaf deleted": ({}, f"{PIECEWISE_VARIABLE} is absent from the probe"),
+    }
+    for label, (variant, expected_problem) in value_controls.items():
+        found = _probe_value_problem(variant, PIECEWISE_VARIABLE, "PIECEWISE")
+        if found != expected_problem:
+            raise AssertionError(
+                f"synthetic control {label!r}: expected {expected_problem!r}, got {found!r}. A rule "
+                "that never fires on a doctored document is a rule that will not fire on a real "
+                "profile either.")
 
     # The rule on documents the six shipped files cannot show: one inherited key deleted, one
     # inherited key moved, and the clean single-variable shape that must stay clean.
@@ -302,7 +347,7 @@ CASES = [
     (".env_sample default == wrapper DEFAULT_PROFILE", case_documented_default_matches_effective),
     ("dual_gpu_nostream isolates codec_streaming only", case_nostream_profile_still_isolates_something),
     ("the runner pin cannot be diluted by a stage or a foreign value", case_pin_cannot_be_diluted),
-    ("each probe profile differs from its base by one variable only",
+    ("each probe profile differs from its base by one variable only and holds the tested value",
      case_piecewise_profile_isolates_one_variable),
 ]
 
