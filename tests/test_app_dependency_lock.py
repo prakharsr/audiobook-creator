@@ -1198,20 +1198,30 @@ def _workflow_run_commands(text: str) -> list[str]:
     return commands
 
 
-def _has_dunder_main_driver(node: ast.stmt) -> bool:
-    """True for a module-level `if __name__ == "__main__":` statement, in either operand order.
-
-    This is the marker that separates a guard from a module the guards share: the driver is what
-    runs the cases, so it is the only thing a workflow step could point at.
-    """
-    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+def _is_dunder_main_compare(node: ast.AST) -> bool:
+    """One `__name__ == "__main__"` comparison, in either operand order."""
+    if not isinstance(node, ast.Compare) or not isinstance(node.ops[0], ast.Eq):
         return False
-    if not isinstance(node.test.ops[0], ast.Eq):
-        return False
-    operands = [node.test.left, *node.test.comparators]
+    operands = [node.left, *node.comparators]
     names = {o.id for o in operands if isinstance(o, ast.Name)}
     strings = {o.value for o in operands if isinstance(o, ast.Constant) and isinstance(o.value, str)}
     return "__name__" in names and "__main__" in strings
+
+
+def _has_dunder_main_driver(node: ast.stmt) -> bool:
+    """True for a module-level `if` whose test holds a `__name__ == "__main__"` comparison, in either
+    operand order and at any depth within that test.
+
+    This is the marker that separates a guard from a module the guards share: the driver is what
+    runs the cases, so it is the only thing a workflow step could point at. Depth is part of the
+    rule, not a refinement of it: a driver written as a compound condition -
+    `if __name__ == "__main__" and len(sys.argv) > 1:` - has a `BoolOp` test rather than a
+    `Compare`, and reading only the bare comparison classifies that guard as a helper module, so
+    the file silently loses its step and the job still reports green. That is the exact failure
+    this classifier exists to prevent, arriving through the most ordinary way to write a driver.
+    """
+    return isinstance(node, ast.If) and any(
+        _is_dunder_main_compare(child) for child in ast.walk(node.test))
 
 
 def _tracked_guard_paths(paths: list[str], root: Path = REPO_ROOT) -> list[str]:
@@ -1293,17 +1303,44 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         (shape_root / "tests").mkdir()
         (shape_root / "tests" / "test_driver.py").write_text(
             'CASES = []\n\n\nif __name__ == "__main__":\n    main()\n', encoding="utf-8")
+        # A driver the classifier used to miss: the compound form is ordinary Python, and reading
+        # only a bare comparison calls it a helper, so the guard loses its step and the job stays
+        # green with a file nobody runs.
+        (shape_root / "tests" / "test_compound_driver.py").write_text(
+            'import sys\n\n\nif __name__ == "__main__" and len(sys.argv) > 1:\n    main()\n',
+            encoding="utf-8")
         (shape_root / "tests" / "shared_helper.py").write_text(
             "def helper() -> int:\n    return 1\n", encoding="utf-8")
         (shape_root / "tests" / "notes.txt").write_text("prose\n", encoding="utf-8")
-        sample = ["tests/test_driver.py", "tests/shared_helper.py", "tests/notes.txt"]
+        sample = ["tests/test_driver.py", "tests/test_compound_driver.py",
+                  "tests/shared_helper.py", "tests/notes.txt"]
         classified = _tracked_guard_paths(sample, shape_root)
-        if classified != ["tests/test_driver.py"]:
+        if classified != ["tests/test_compound_driver.py", "tests/test_driver.py"]:
             raise AssertionError(
-                f"the guard classifier picked {classified} out of {sample}; it must pick only the "
-                f"file with a module-level `if __name__ == \"__main__\"` driver, because that "
-                f"driver is the only thing a workflow step could run - a helper module or a data "
-                f"file picked here means the job will demand a step for a file that runs no checks")
+                f"the guard classifier picked {classified} out of {sample}; it must pick every file "
+                f"whose module-level `if` test holds a `__name__ == \"__main__\"` comparison - bare "
+                f"or compound - and nothing else, because that driver is the only thing a workflow "
+                f"step could run. A compound driver missed here is a guard that quietly loses its "
+                f"step; a helper module or a data file picked here means the job will demand a step "
+                f"for a file that runs no checks")
+        # The other branch the classifier promises - a tracked `.py` it cannot read fails loudly
+        # rather than being skipped. A macOS `._*.py` sidecar committed by accident is the realistic
+        # case: it is a binary resource fork, so parsing it raises, and the file is `.py`-named and
+        # would otherwise be skipped as a non-guard with no step demanded for it.
+        (shape_root / "tests" / "._test_driver.py").write_bytes(
+            b"\x00\x05\x16\x07MacOS RESOURCE FORK\x00\x00\x00\x01")
+        sidecar_report = ""
+        try:
+            _tracked_guard_paths(["tests/._test_driver.py"], shape_root)
+            sidecar_report = "it returned without raising"
+        except AssertionError as exc:
+            sidecar_report = str(exc)
+        if "._test_driver.py" not in sidecar_report:
+            raise AssertionError(
+                f"the classifier did not name the file it could not parse ({sidecar_report}). A "
+                f"tracked file this check cannot read is a file whose coverage is unknown, so it has "
+                f"to fail here and say which file: skipping it is how a guard disappears from the job "
+                f"without anyone being told")
     git = shutil.which("git")
     if git is None:
         raise AssertionError("git is not on PATH, so the tracked guard list cannot be read")
