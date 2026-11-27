@@ -35,9 +35,13 @@ Cases:
   18. Abbreviation min-length guard: 'jo' (2 chars) -> 0 calls fresh entry; 'javi' -> 1 call ['javid']
   19. Gender score deterministic per (fingerprint, name): pinned seeds + bands (N1)
   20. Resolution seam reproduces the seeded gender score across runs (N1)
-  21. Voice design {age} draw deterministic per (fingerprint, name) (N1)
+  21. (dropped: the voice-design `{age}` draw it pinned is gone - the seeded range
+       and `resolve_age_placeholder` were removed with it. The number stays unused so
+       the labels of the cases that survive keep matching this list.)
   23. Consolidation prompt pins the entry fields; the fingerprint consumes the
        consolidation prompt version (a prompt change invalidates old checkpoints)
+  24. The fingerprint hashes the whole model-settings dict, so a timeout move
+       invalidates every existing character map (what the docstring states)
 """
 
 import os
@@ -48,6 +52,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 import utils.character_extraction_llm as cel
+import utils.llm_utils as llm_utils
 from utils.character_extraction_llm import (
     CharacterExtractionResult,
     CharacterInfo,
@@ -623,6 +628,33 @@ def case23_consolidation_prompt_pins_entry_and_version():
         cel._CONSOLIDATION_PROMPT_VERSION = saved_version
 
 
+def case24_fingerprint_invalidates_on_a_timeout_move():
+    """Case 24: the run fingerprint hashes the whole `build_model_settings` dict,
+    and that dict carries `timeout` (LLM_TIMEOUT from the central settings), so
+    raising a timeout invalidates every existing character map with no prompt,
+    model or book moved to explain it. `char_id_fingerprint`'s docstring states
+    that consequence and the key's keeper-the-alternative trade; before this case
+    nothing in the suite held either - dropping `timeout` from the settings dict
+    left the file green (measured 2026-11-28), which is the day a real sampling
+    change could reuse an old map in silence."""
+    text, model = "fingerprint book text", "canned-model"
+    fp_before = cel.char_id_fingerprint(text, model)
+    saved_timeout = llm_utils.LLM_TIMEOUT
+    llm_utils.LLM_TIMEOUT = saved_timeout + 1
+    try:
+        fp_moved = cel.char_id_fingerprint(text, model)
+    finally:
+        llm_utils.LLM_TIMEOUT = saved_timeout
+    assert fp_before != fp_moved, (
+        "[case24] the fingerprint must move when LLM_TIMEOUT moves: build_model_settings puts "
+        f"`timeout` in the dict the payload hashes twice ({fp_before[:12]} == {fp_moved[:12]}), so a "
+        "timeout bump re-extracts every character map - the behaviour the docstring tells the operator "
+        "to expect, and the one that stops being true the day the key leaves the payload")
+    assert fp_before == cel.char_id_fingerprint(text, model), (
+        "[case24] restoring the timeout must restore the fingerprint: a checkpoint miss that outlived "
+        "the setting would be an unexplained invalidation, not the re-extraction the docstring promises")
+
+
 CASES = [
     ("1 INSERT single candidate -> LLM corrects", case1_insert_single_candidate_llm_corrects),
     ("2 two candidates, disambiguation matches", case2_two_candidates_stub_matches),
@@ -646,6 +678,7 @@ CASES = [
     ("20 resolution seam reproduces the seeded score", case20_resolution_seam_reproducible_gender_score),
     ("22 merge-path gender score seeded per (fingerprint, name)", case22_merge_path_gender_score_seeded),
     ("23 consolidation prompt pins entry + version in fingerprint", case23_consolidation_prompt_pins_entry_and_version),
+    ("24 fingerprint invalidates when LLM_TIMEOUT moves", case24_fingerprint_invalidates_on_a_timeout_move),
 ]
 
 
