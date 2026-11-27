@@ -683,6 +683,9 @@ CASES = [
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("run this file without -O: its cases are `assert` statements, "
+                         "which an optimising interpreter strips out")
     # Install fakes for the whole test run; restore on exit.
     _install_fakes()
     results = []

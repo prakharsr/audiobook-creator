@@ -650,6 +650,9 @@ CASES = [
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("run this file without -O: its cases are `assert` statements, "
+                         "which an optimising interpreter strips out")
     cel.disambiguate_character_name = fake_disambiguate
     results = []
     try:
