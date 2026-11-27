@@ -73,9 +73,12 @@ Cases:
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
      `environments`, whatever the resolver adds). The job also has to name every tracked guard
-     under `tests/`: these are standalone scripts, a bare `pytest` collects zero cases from them,
-     and nothing else invokes them, so a guard added without a step is verification nobody runs
-     (`docs/decisions.md`, decision 7).
+     under `tests/` - a tracked `.py` there with a module-level `if __name__ == "__main__"`
+     driver, which is what makes it runnable and is the only thing a step could point at, while a
+     shared helper module runs no cases of its own (the discriminator, not the extension) and so
+     is not demanded as a step. These are standalone scripts, a bare `pytest` collects zero cases
+     from them, and nothing else invokes them, so a guard added without a step is verification
+     nobody runs (`docs/decisions.md`, decision 7).
 """
 
 from __future__ import annotations
@@ -1040,6 +1043,46 @@ def _workflow_run_commands(text: str) -> list[str]:
     return commands
 
 
+def _has_dunder_main_driver(node: ast.stmt) -> bool:
+    """True for a module-level `if __name__ == "__main__":` statement, in either operand order.
+
+    This is the marker that separates a guard from a module the guards share: the driver is what
+    runs the cases, so it is the only thing a workflow step could point at.
+    """
+    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+        return False
+    if not isinstance(node.test.ops[0], ast.Eq):
+        return False
+    operands = [node.test.left, *node.test.comparators]
+    names = {o.id for o in operands if isinstance(o, ast.Name)}
+    strings = {o.value for o in operands if isinstance(o, ast.Constant) and isinstance(o.value, str)}
+    return "__name__" in names and "__main__" in strings
+
+
+def _tracked_guard_paths(paths: list[str], root: Path = REPO_ROOT) -> list[str]:
+    """Which of these tracked paths under `tests/` are guards that need a step of their own.
+
+    A guard is a standalone script with its own `if __name__ == "__main__"` driver: that driver
+    is what makes it runnable at all, and it is the only thing the job can name as a step. A
+    helper module shared by the guards has no driver, runs no cases of its own, and asking for a
+    step for it would redden the job over a file that has nothing to run.
+    """
+    guards = []
+    for path in paths:
+        if not path.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse((root / path).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError) as exc:
+            raise AssertionError(
+                f"{path} is tracked under tests/ but could not be parsed to decide whether it is "
+                f"a guard ({exc}): a file the check cannot read is a file whose coverage is "
+                f"unknown, so it fails here rather than being silently skipped")
+        if any(_has_dunder_main_driver(node) for node in tree.body):
+            guards.append(path)
+    return sorted(guards)
+
+
 def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
     # Both halves were measured, not assumed, on 2026-11-27 in a throwaway `git archive HEAD`
     # checkout driven by the image's pinned resolver (`uv run --with uv==0.13.4`): on the tree as
@@ -1086,6 +1129,26 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             f"`--frozen` at exit 0 and fails `--locked` at exit 1), so the set the guards ran "
             f"against is one nothing chose; add `--locked` to that step, or a `uv lock --check` "
             f"step before it")
+    # The classifier's own control, run before it is pointed at the real tree: the check below
+    # demands a step for everything this function calls a guard, so a file that has no driver and
+    # runs no cases must not come back from it, or the day a shared helper lands under `tests/`
+    # the job reddens on a module nobody can give a step.
+    with tempfile.TemporaryDirectory(prefix="audiobook-guard-shape-") as shape_dir:
+        shape_root = Path(shape_dir)
+        (shape_root / "tests").mkdir()
+        (shape_root / "tests" / "test_driver.py").write_text(
+            'CASES = []\n\n\nif __name__ == "__main__":\n    main()\n', encoding="utf-8")
+        (shape_root / "tests" / "shared_helper.py").write_text(
+            "def helper() -> int:\n    return 1\n", encoding="utf-8")
+        (shape_root / "tests" / "notes.txt").write_text("prose\n", encoding="utf-8")
+        sample = ["tests/test_driver.py", "tests/shared_helper.py", "tests/notes.txt"]
+        classified = _tracked_guard_paths(sample, shape_root)
+        if classified != ["tests/test_driver.py"]:
+            raise AssertionError(
+                f"the guard classifier picked {classified} out of {sample}; it must pick only the "
+                f"file with a module-level `if __name__ == \"__main__\"` driver, because that "
+                f"driver is the only thing a workflow step could run - a helper module or a data "
+                f"file picked here means the job will demand a step for a file that runs no checks")
     git = shutil.which("git")
     if git is None:
         raise AssertionError("git is not on PATH, so the tracked guard list cannot be read")
@@ -1094,7 +1157,7 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
     if listing.returncode != 0:
         raise AssertionError(
             f"`git ls-files -- tests` failed ({listing.returncode}): {listing.stderr.strip()[:400]}")
-    guards = sorted(p for p in listing.stdout.split("\0") if p.endswith(".py"))
+    guards = _tracked_guard_paths(sorted(p for p in listing.stdout.split("\0") if p))
     if len(guards) < 2:
         raise AssertionError(
             f"only {len(guards)} tracked guard(s) under tests/ ({guards}); the repo's verification "
