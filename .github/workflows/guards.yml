@@ -16,7 +16,17 @@ name: guards
 on:
   push:
     branches: [main, "release/*"]
+  # `opened` and `reopened` only, deliberately: with `synchronize` (the default set) every push to
+  # a branch that carries an open PR started two runs of this job - the `push` run on
+  # `refs/heads/release/*` and the `pull_request` run on `refs/pull/N/merge` - and the concurrency
+  # group below cannot collapse them because the two runs sit on different refs, so nothing about
+  # the run was duplicated except its cost. The trigger pair that remains is the non-overlapping
+  # one: every pushed commit on `main` or a `release/*` branch is checked on its own ref, and the
+  # merge-into-base ref is checked when the PR opens or reopens. Residual, stated so it is not
+  # rediscovered as a bug: when the base branch moves under an open PR, the merge ref is not
+  # re-checked until the PR is reopened or this workflow is dispatched by hand.
   pull_request:
+    types: [opened, reopened]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +40,14 @@ concurrency:
 jobs:
   guards:
     runs-on: ubuntu-latest
+    # A bound on a hung step, not a budget read off a measurement: this job has never run (no
+    # runner in the development sandbox, and the push is the maintainer's), so no duration for it
+    # is on record. GitHub's own job default is 360 minutes, which turns a stalled wheel download
+    # into six hours of billed runner time and a red nobody can distinguish from a real failure;
+    # the work here is one linux wheel set plus seven short scripts, so 30 minutes is several
+    # times what it should take. Re-read that figure against the first real run's duration rather
+    # than trusting it.
+    timeout-minutes: 30
     steps:
       # Pinned to the exact newest release of each action, both read from their own tag lists on
       # 2026-11-27. A dated reading, like every other pin here: bump deliberately, not by drift.
@@ -47,6 +65,24 @@ jobs:
         # resolver the shipped image is built with. No action needed for it, so one less
         # third-party dependency in the path.
         run: python -m pip install --no-cache-dir uv==0.13.4
+
+      - name: Cache uv's wheel cache
+        # Without this, every run re-downloads the whole locked set plus the dev extras, because a
+        # fresh runner starts with uv's wheel cache empty. The directory is uv's own default
+        # (`~/.cache/uv`), not a path moved into the checkout: `actions/setup-python` caches only
+        # pip / pipenv / poetry (read from its own `action.yml` at the pin above, 2026-11-27), so
+        # nothing else populates this entry, and keeping the wheels outside the working tree is
+        # what stops `ruff check .` from descending into an untracked directory of unpacked
+        # wheels. Keyed on `uv.lock` because that file is exactly the set of wheels the next step
+        # fetches: a regenerated lock is a new key, and `restore-keys` lets the nearest older lock
+        # warm the run instead of starting it cold. No interpreter component in the key on
+        # purpose - uv selects wheels by tag (`cp312`), so an entry cache shared across a 3.12.x
+        # patch float carries the right wheels for whichever patch the runner resolved.
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-
 
       - name: Build the environment from the lockfile only
         # `--locked`: resolve, assert the committed uv.lock still answers pyproject.toml, and
