@@ -923,6 +923,52 @@ def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
                 "tells anyone to write")
 
 
+def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() -> None:
+    """Step 0's grep and `env_sample_definitions()` select one shape - a name at column 0 - and the
+    app reads more than that shape.
+
+    Measured 2026-11-28 with the locked `python-dotenv` 1.2.2: `NAME=v`, `  NAME=v` and
+    `export NAME=v` all come back with their values, so a knob spelled either of the last two ways is
+    live in the render and absent from the snapshot, and the redaction fixture this file derives from
+    `env_sample_definitions()` shrinks by the same amount. Today's failure direction is a silent
+    omission, not a leak: the widened spellings never reach the `sed`, so nothing unredacted enters
+    the log dir. That is only true while both sides key on the same shape - widen the grep alone and
+    an indented `*_API_KEY=` line would reach the `sed` unanchored and be copied in cleartext - so
+    what is pinned here is the pair agreeing, not either side being right.
+
+    Two teeth. The shipped filter, run through real grep, answers for all three spellings of one
+    defined knob and one defined credential: only the column-0 lines survive, the credential's value
+    withheld and its indented sibling gone entirely. And `.env_sample` itself holds no definition in a
+    spelling the reader skips - the day someone writes `export FOO=` into the sample, claim 2 loses
+    that name from its cross-check with no error to show, because the fixture is built from what the
+    reader can see."""
+    text = _handoff_text()
+    live_grep, live_sed = step0_filters(text)
+    defs = env_sample_definitions()
+    knob = "TTS_MODEL"
+    credential = next((n for n in defs if CREDENTIAL_NAME_RE.match(n)), None)
+    if knob not in defs or credential is None:
+        raise AssertionError(
+            f"this control needs `{knob}` and at least one credential name in `.env_sample` and found "
+            f"{knob in defs}, {credential!r}: re-point it rather than let it report ok on nothing")
+    stdin = (f"{knob}=plain\n  {knob}=indented\nexport {knob}=exported\n"
+             f"{credential}=real-value\n  {credential}=real-value\n")
+    kept = _run_step0_pipeline(live_grep, live_sed, stdin).splitlines()
+    if kept != [f"{knob}=plain", f"{credential}=<value withheld>"]:
+        raise AssertionError(
+            f"step 0's filter answered {kept} for the three spellings dotenv all honours; the shape it "
+            f"selects is `{live_grep}`, so only the column-0 lines belong in the snapshot - and an "
+            "indented credential reaching the sed would be copied there in cleartext")
+    widened_names = set(re.findall(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)=",
+                                   ENV_SAMPLE.read_text(encoding="utf-8")))
+    missed = sorted(widened_names - set(defs))
+    if missed:
+        raise AssertionError(
+            f".env_sample defines {missed} in a spelling that starts with whitespace or `export`, which "
+            "`env_sample_definitions()` skips: the fixture this file redacts, and the names claim 2 "
+            "cross-checks, would quietly drop them while every case printed ok")
+
+
 def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
     """`_split_command_list` splits on `&&`, `||` and `;` only when they sit outside quotes, because a
     `sed -E` program or an ERE can hold all three - and a program with two statements separated by
@@ -1129,6 +1175,8 @@ CONTROLS = [
      control_snapshot_pipelines_on_one_line_are_read_apart),
     ("control: a `;` inside a quoted sed program does not split the command",
      control_a_joiner_inside_a_quoted_program_does_not_split),
+    ("control: `export` and indented `.env` definitions are invisible to step 0 and to this file",
+     control_definitions_outside_the_plain_shape_are_invisible_to_both_sides),
     ("control: a snapshot filter naming no defined name is rejected",
      control_snapshot_filter_naming_no_defined_name_is_rejected),
     ("control: a credential-only snapshot step is accepted",
