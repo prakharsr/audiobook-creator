@@ -50,16 +50,22 @@ cannot report ok):
                                        0's: any of them can print a key into the log directory.
   2. Step 0's grep selects every knob the  - the engine choice (TTS_MODEL), the deploy profile,
      runbook reads off the snapshot, and     the memory fractions, both stage concurrency caps,
-     every one of those names exists         the two batch caps and both server URLs are decided
-                                             only by this file, so a prefix list that stops
-                                             matching one of them leaves the run blind. The list
-                                             is fed to grep as its own stdin, so each name is
-                                             also required to be defined in .env_sample.
-  3. Both boot steps say the venv must be  - scripts/serve_qwen3_tts.py ends in os.execvp("vllm",
-     on PATH                                 ...), so .venv/bin/python boots only if .venv/bin
-                                           is on PATH; the wrapper's own error message blames
-                                           the install, not the activation, and that costs a
-                                           GPU boot either way it goes wrong.
+     every one of those names exists         the two batch caps, both server URLs and every name
+                                             that reaches char_id_fingerprint are decided only by
+                                             that file, so a filter that stops selecting one
+                                             leaves the run blind. The list is fed to grep as its
+                                             own stdin, so each name is also required to be
+                                             defined in .env_sample - that half is what can go
+                                             stale, since the shipped grep selects everything.
+  3. Each boot command puts .venv/bin      - scripts/serve_qwen3_tts.py ends in os.execvp("vllm",
+     first on PATH                           ...), so a .venv/bin/python line typed in a shell
+                                           that never activated the venv dies on "vllm executable
+                                           not found on PATH", and that message blames the
+                                           install. Checked on the command the operator pastes,
+                                           not on a comment that can only mention it: the needle
+                                           is a PATH assignment leading with the venv, which no
+                                           sentence - assertion, denial or unrelated mention -
+                                           can satisfy.
   4. The redaction fixture is `.env_sample`'s - a hand-written list passed green while inventing
      own names, and it has teeth.           two names this repo never defined and leaving out
                                             a real one, so the filter was tested against
@@ -161,18 +167,27 @@ PREVIOUS_PLAIN_NAMES = [
     "TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE",
 ]
 
-# Every knob the runbook says it reads out of env_snapshot.txt: the engine path (TTS_MODEL), the
-# profile, the two memory fractions, the two stage-0/1 concurrency caps, the reference-clip and
-# render batch caps, both server URLs, and the six whose live values `char_id_fingerprint` hashes
-# (utils/character_extraction_llm.py builds them into its payload, and NO_THINK_MODE rides in
-# through model_settings - utils/llm_utils.py). The last six are here because the fingerprint is
-# the only thing that invalidates a stale character map, and no session can open .env: a value the
-# snapshot does not carry is a value no later session can explain a mismatch with. Case 2 now
-# cross-checks these names against .env_sample, because they are fed to grep as their own stdin and
-# a stale name matches itself. What the list cannot do is grow itself: a knob the runbook's prose
-# *adds* never enters it, so the keeping-half can only lose names, never gain them - the cross-check
-# proves every name here is defined, never that this list is complete. A new knob needs a line here
-# by hand until something builds the list out of the runbook's own prose.
+# Every knob whose live value this run has to be able to name afterwards: the engine path
+# (TTS_MODEL), the profile, the two memory fractions, the two stage-0/1 concurrency caps, the
+# reference-clip and render batch caps, both server URLs, and EVERY name that reaches
+# `char_id_fingerprint` from env (utils/character_extraction_llm.py's payload, whose values come
+# from utils/llm_settings.py): the five size and threshold names, NO_THINK_MODE, the three
+# reasoning/schema flags, the five sampling names, and LLM_TIMEOUT. The last three families are in
+# the hash only indirectly - the payload embeds `build_model_settings` twice (utils/llm_utils.py),
+# and that dict carries temperature, top_p, timeout and an extra_body holding top_k, min_p,
+# repetition_penalty and the thinking flag - which is why they went unlisted once: nothing names
+# them beside the payload. They belong here because the fingerprint is the only thing that
+# invalidates a stale character map and no session can open .env.
+#
+# Step 0 greps every defined name, so the snapshot's completeness does NOT depend on this list;
+# what the list does is assert, which is the half that can go stale: the defined-name cross-check
+# below (case 2, against .env_sample, because these names are fed to grep as their own stdin and a
+# stale name matches itself) reddens when one of them stops existing. Measured 2026-11-28 with the
+# nine sampling and reasoning names absent: renaming LLM_TOP_K in `.env_sample` left this file
+# green, so a hashed input could vanish with nobody to notice. What the list cannot do is grow
+# itself: a name a *later* edit to the payload adds never enters it, so this half can only lose
+# names, never gain them - the cross-check proves every name here is defined, never that this list
+# is complete. A new input needs a line here by hand until something reads the payload mechanically.
 KNOBS_THE_RUN_READS = [
     "TTS_MODEL",
     "QWEN3_TTS_DEPLOY_PROFILE",
@@ -190,6 +205,15 @@ KNOBS_THE_RUN_READS = [
     "NAME_MAX_EDIT_DISTANCE",
     "NAME_ABBREVIATION_MIN_TOKEN_LENGTH",
     "NO_THINK_MODE",
+    "LLM_SCHEMA_REASONING_FIELDS",
+    "LLM_REASONING_EFFORT",
+    "LLM_REASONING_EFFORT_SPEAKER_MATCHING",
+    "LLM_TEMPERATURE",
+    "LLM_TOP_P",
+    "LLM_TOP_K",
+    "LLM_MIN_P",
+    "LLM_REPETITION_PENALTY",
+    "LLM_TIMEOUT",
 ]
 
 # The filter as step 0 carried it before the 2026-11-09 fix: a credential word ANYWHERE in the
@@ -476,8 +500,9 @@ def check_step0_grep_selects_knobs(grep_pattern: str) -> None:
         raise AssertionError(
             f"step 0's grep does not select {missed}, and the runbook reads those values off "
             "env_snapshot.txt (the engine path, the profile, the KV/memory knobs, the render's "
-            "concurrency, and the six whose values char_id_fingerprint hashes): no session can open "
-            ".env, so an unselected name is recorded nowhere and a run reads it as absent."
+            "concurrency, and every name that reaches char_id_fingerprint): the shipped filter "
+            "selects every defined name, so a name it stops selecting is a narrowed filter - and no "
+            "session can open .env, so the value is recorded nowhere and a run reads it as absent."
         )
     # The stdin above is the list itself, so grep cannot tell whether these names exist: only
     # .env_sample can. Without this half, an invented or renamed knob passes while a real knob
