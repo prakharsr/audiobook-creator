@@ -98,6 +98,18 @@ def char_id_fingerprint(text: str, model_name: str) -> str:
     model, batch/context sizes, sampling params, reasoning effort, schema
     flags, system prompt, pipeline version) changes the hash, so a stale
     checkpoint is a natural miss rather than a manual invalidation.
+
+    The two `model_settings` entries carry more than the sampling values their
+    name suggests: `build_model_settings` puts `LLM_TIMEOUT` in that dict
+    (utils/llm_utils.py), so a timeout is hashed here by inclusion and nothing
+    in this payload names it. Worth stating beside the payload because the
+    consequence reads like a bug when it is hit - raising `LLM_TIMEOUT` to get
+    past a slow endpoint changes the fingerprint, so the next run re-extracts
+    every character map with no prompt, model or book moved to explain it. The
+    key is kept rather than filtered out: a filtered copy would have to be
+    maintained by hand beside `build_model_settings`, and the day it drifted it
+    would let a real sampling change reuse an old map in silence, which is the
+    failure this hash exists to prevent.
     """
     payload = {
         "version": CHAR_ID_CHECKPOINT_VERSION,
