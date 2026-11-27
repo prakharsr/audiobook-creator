@@ -1540,13 +1540,21 @@ def _has_dunder_main_driver(node: ast.stmt) -> bool:
 def _module_level_nodes(tree: ast.Module) -> list[ast.AST]:
     """Every node `ast.walk` reaches, minus everything inside a function or class body.
 
-    A `__name__ == \"__main__\"` test written inside a `def` or a `class` is dead code - nothing
-    calls it when the file is run - so such a file is a helper module by `_tracked_guard_paths`'
-    own definition however well-shaped the marker inside it is. The fail-open fixture needs a
-    driver that the module could actually run: nested in a `try`, `with`, `for`, `match` or `elif`
-    arm is the whole point of the fixture, so the existence check has to allow those placements
-    and refuse a buried one, or the fixture can stop demonstrating a declined placement while the
-    case still reports ok."""
+    The exclusion is about what `_tracked_guard_paths` asks — is this file a script a workflow step
+    can point at — not about whether a marker buried inside one would execute. A
+    `__name__ == \"__main__\"` test inside a `def` runs only if something calls that function, so such
+    a file runs no cases of its own and is a helper module by that helper's own definition. One
+    written directly in a `class` body is NOT dead code, and the old sentence called it that: a class
+    body executes both when the module is imported and when the file is run, so run, the marker's
+    condition holds and its block fires; imported, the body still executes, only the condition is
+    false (measured 2026-11-28 with a two-line file). What makes the exclusion right is not that the
+    block is unreachable but that the file offers no driver at the level a step can name — and the pin
+    is load-bearing on either reading, because a driver buried in a `def` or a `class` is found by
+    `ast.walk` and missed by the narrow walk, which is the mutation this fixture exists for. The
+    fail-open fixture needs a driver that the module could actually run: nested in a `try`, `with`,
+    `for`, `match` or `elif` arm is the whole point of the fixture, so the existence check has to
+    allow those placements and refuse a buried one, or the fixture can stop demonstrating a declined
+    placement while the case still reports ok."""
     inside = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
