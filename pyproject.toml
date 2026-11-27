@@ -172,8 +172,9 @@ dependencies = [
     # is later and equally clean but unmeasured here); the extraction gate re-ran at it and both
     # inputs came back byte-identical to 20251107 - as that single run had them, with no
     # `PYTHONHASHSEED` pin recorded and the CJK input's line order varying with the process hash
-    # seed, so re-derive the gate rather than quoting those numbers: its commands are in no
-    # tracked file.
+    # seed, so re-derive the gate rather than quoting those numbers: its commands are the block
+    # below (which corrected this clause the same day it was written - the two lines sat ~150
+    # lines apart and disagreed about whether the commands were tracked anywhere).
     # This pin is LLM-relevant rather than an ordinary parsing library: its output is the book
     # text that feeds the character-ID prompts, so a bump changes a model request's input. It was
     # gated by the two-input extraction probe instead of an eval because there is no eval suite
@@ -315,7 +316,8 @@ override-dependencies = [
     # never put in a tracked file and the three throwaway trees and both inputs sat in a session
     # `$TMPDIR` that no later session can read: build one venv per version
     # (`python -m venv $V && $V/bin/pip install --cert /etc/ssl/certs/ca-certificates.crt
-    # pdfminer.six==20191110|20251107|20251230`) and run the launcher textract actually shells out
+    # "pdfminer.six==$V"` for `$V` in `20191110`, `20251107`, `20251230` - one venv per version,
+    # so the argument is copyable rather than an alternation) and run the launcher textract does
     # to — `PYTHONHASHSEED=0 "$V/bin/python" "$V/bin/pdf2txt.py" <pdf>` — then compare
     # `tr -d '[:space:]' < out.txt | sha256sum` per arm. `PYTHONHASHSEED` is not optional: at
     # 20251230 the CJK input's line ORDER moves with the process hash seed (a permutation — equal
@@ -324,7 +326,8 @@ override-dependencies = [
     # Prakhar Sharma.pdf`, and upstream's `nonfree/kampo.pdf` (sha256 `7c2dcada…d0b3` — the only
     # file in that tree that reaches `CMapDB._load_data` at all, via `get_unicode_map`/Adobe-Japan1;
     # re-download it from the upstream sdist rather than trusting a found file). Pass criterion as
-    # measured on 2026-11-27: all three arms exit 0; the stripped Latin text is identical across
+    # measured on 2026-11-27 in a run that had no seed pinned, so the byte-identity below is that
+    # run's reading and a seed-pinned re-run is what reproduces it: all three arms exit 0; the stripped Latin text is identical across
     # them; 20251107 and 20251230 are byte-identical to each other on both inputs; 20191110 emits
     # one character per line on the Latin input and interleaves the CJK columns, so its raw bytes
     # differ while its stripped characters do not. A moved pin also moves the book text, and no
