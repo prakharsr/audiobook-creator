@@ -15,8 +15,10 @@
 # with the deploy-config audit recorded in
 # docs/prerelease_productionize_implementation_handoff.md: at 0.29, 0.32.0 and
 # 0.34.0 - a three-version reading dated 2026-11-27 there, and it says nothing
-# about which pair a given box has installed, which lives in SERVING_STACK_PINS
-# in scripts/serve_qwen3_tts.py - no code reads `codec_streaming` out of deploy
+# about which pair a given box runs. That is the serving environment's own
+# package metadata (`importlib.metadata.version`), never a file:
+# SERVING_STACK_PINS in scripts/serve_qwen3_tts.py records only the pairing this
+# repo tells people to install. No code reads `codec_streaming` out of deploy
 # config (the flag lives in the per-request payload), so this file differs from
 # qwen3_tts_dual_gpu.yaml by one key the runner ignores and launches
 # identically to it. It therefore isolates nothing today - the README row says as
