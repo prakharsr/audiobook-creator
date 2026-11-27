@@ -20,11 +20,16 @@ same date and with this harness: 8 book lines x 1 draw, clean at c=1 and clean a
 c=23 on a server at the full 23.23x KV floor, same F0 ranges, no errors, and the
 maintainer's by-ear judgement was "sounds same as above" — which is why the
 render's concurrency was not reduced. Its own limit, stated here so a green run
-is not over-read: 8 lines is a small sample. The clip stage flipped at roughly
-2 in 63 characters per speaker, so a low per-line flip rate across the ~5,108
-lines of a full book is not excluded mathematically. The backstop is the
-whole-book listen, aimed at the band edges — the top-of-band boys and the low
-females — and a flipped line is identifiable and re-renderable on its own.
+is not over-read: 8 lines is a small sample, and a small clean sample cannot
+exclude a per-line flip rate low enough to miss 8 lines. No rate or line count
+is quoted here for that limit: the clip stage's flip count and this book's
+line count are dated readings held only in the untracked TTS stack handoff —
+the clip-stage count is characters flipped out of the set it ran, not a rate
+per speaker, and the line count moves whenever the attribution is re-run —
+so arguing the limit with those figures would make this file's claim depend
+on a record that ages. The backstop is the whole-book listen, aimed at the band
+edges — the top-of-band boys and the low females — and a flipped line is
+identifiable and re-renderable on its own.
 
 Usage (Base server must be up: ./scripts/serve_qwen3_tts.sh base):
   .venv/bin/python scripts/qa/base_stage_concurrency_probe.py --concurrency 1
