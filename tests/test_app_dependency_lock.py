@@ -160,42 +160,97 @@ UV_UNPINNED_PROBLEM = ("`pip install uv` is unpinned: the image's uv moves whene
 
 
 def _normalized(name: str) -> str:
-    return name.lower().replace("_", "-")
+    """A distribution name in PEP 503's canonical form: lower case, and every run of `-`, `_` or
+    `.` collapsed to a single `-`. That is the spelling pip, the resolver and uv's own output all
+    treat as one package, so it has to be the spelling this file compares in: a manifest or an
+    override list written by hand can say `pdfminer.six` where the lock says `pdfminer-six`, and a
+    comparison that leaves dots alone calls the same distribution two names, or neither."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _requirements_entries() -> dict[str, str]:
-    """Pinned name -> version from the file the image installs from."""
-    entries: dict[str, str] = {}
-    for raw in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if "==" not in line:
-            continue
-        name, version = line.split("==", 1)
-        version = version.split(";", 1)[0].strip()
-        entries[_normalized(name)] = version
-    return entries
+def _pin_lines(text: str) -> list[tuple[str, str, str]]:
+    """Every `name==version[ ; marker]` pin in `text`, as (canonical name, version, marker text).
 
-
-def _requirements_marker_census(text: str, expected_marker: str) -> tuple[int, list[str]]:
-    """(pinned lines in `text`, the pinned names whose line does not carry `expected_marker`).
-
-    A pin line with no platform marker is the failure this counts. uv writes one marker per line
-    from the lock's `resolution-markers` header, and a resolver that reads that header
-    differently writes the same pins at the same versions with no markers at all - a difference
-    no name/version comparison can see, and one `--no-deps` in the image would hide completely.
+    One reader for the format, because three readings of it is how they drift: the install file,
+    uv's own export and the marker census each parsed it their own way, and only two of them were
+    ever compared to each other. Marker text is returned rather than discarded so the census does
+    not have to re-parse the line to count markers.
     """
-    pins = 0
-    unmarked: list[str] = []
+    pins: list[tuple[str, str, str]] = []
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if "==" not in line:
             continue
         name, _, rest = line.partition("==")
+        version, _, marker = rest.partition(";")
+        pins.append((_normalized(name.strip()), version.strip(), marker.strip()))
+    return pins
+
+
+def _pin_map(text: str) -> dict[str, str]:
+    """Canonical name -> version for a requirements-format file.
+
+    A file that pins one distribution twice at two different versions fails here. Both readers
+    below built a dict, which keeps whichever line came last, so a repeated pin - hand-edited, or
+    emitted by a resolver that writes per-edge lines - silently chose a version for the whole
+    comparison and every check above it passed on that choice.
+    """
+    pins: dict[str, str] = {}
+    for name, version, _marker in _pin_lines(text):
+        if name in pins and pins[name] != version:
+            raise AssertionError(
+                f"a requirements-format file pins {name} twice, at {pins[name]} and {version}: the "
+                f"guard compares one name to one version, so the winner would be decided by line "
+                f"order alone. Re-resolve the file - a pin chosen by ordering is a pin nobody chose")
+        pins[name] = version
+    return pins
+
+
+def _marker_text(marker: str) -> str:
+    """A marker expression in the form it is compared in: single quotes folded to double, runs of
+    whitespace collapsed. A manifest may declare `sys_platform == "linux"` while uv's export writes
+    `sys_platform == 'linux'`, and a raw substring test cannot see that they name the same platform
+    - it reads every pin line as unmarked and reddens the file at once."""
+    return " ".join(marker.replace("'", '"').split())
+
+
+def _requirements_entries() -> dict[str, str]:
+    """Pinned name -> version from the file the image installs from."""
+    return _pin_map(REQUIREMENTS.read_text(encoding="utf-8"))
+
+
+def _requirements_marker_census(text: str, declared: list[str],
+                                ) -> tuple[int, list[str], list[str]]:
+    """(pinned lines, pinned lines whose marker names none of `declared`, declared platforms that no
+    pin line mentions).
+
+    A pin line with no platform marker, or one scoped to a platform the manifest never declared, is
+    the failure this counts. uv writes one marker per line from the lock's `resolution-markers`
+    header, and a resolver that reads that header differently writes the same pins at the same
+    versions with no markers at all - a difference no name/version comparison can see, and one
+    `--no-deps` in the image would hide completely.
+
+    The rule is each line against the declared **set**, not each line against each declared platform
+    in turn. A lock resolved for two platforms legitimately writes a line scoped to only one of
+    them; demanding that every line carry every platform reddens the whole file the day someone adds
+    the second environment, on an export that is correct. Quote spellings are folded, and a declared
+    platform that appears on no line at all is reported separately - that is the export having
+    dropped the platform's pins, which is a different failure and wants a different sentence.
+    """
+    wanted = [(str(marker), _marker_text(marker)) for marker in declared]
+    pins = 0
+    off_platform: list[str] = []
+    mentioned: set[str] = set()
+    for name, _version, marker in _pin_lines(text):
         pins += 1
-        marker = rest.split(";", 1)[1] if ";" in rest else ""
-        if expected_marker not in marker:
-            unmarked.append(_normalized(name))
-    return pins, unmarked
+        line_marker = _marker_text(marker)
+        matched = [canon for _raw, canon in wanted if canon and canon in line_marker]
+        if not matched:
+            off_platform.append(name)
+        mentioned.update(matched)
+    # The third element reports each platform in the spelling the manifest declared it in, because
+    # that is the line the reader has to go compare.
+    return pins, off_platform, [raw for raw, canon in wanted if canon not in mentioned]
 
 
 def _uv_export(include_dev: bool) -> dict[str, str]:
@@ -228,14 +283,7 @@ def _uv_export(include_dev: bool) -> dict[str, str]:
         raise AssertionError(
             f"`{' '.join(args)}` failed ({proc.returncode}): {proc.stderr.strip()[:400] or 'no stderr'}"
         )
-    entries: dict[str, str] = {}
-    for line in proc.stdout.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if "==" not in line:
-            continue
-        name, version = line.split("==", 1)
-        entries[_normalized(name)] = version.split(";", 1)[0].strip()
-    return entries
+    return _pin_map(proc.stdout)
 
 
 def case_lock_and_install_file_agree() -> None:
@@ -311,37 +359,80 @@ def case_lock_and_install_file_agree() -> None:
             "platform and this census has nothing to check the install file against - the "
             "markers on each pin line are all that stops a non-linux `pip install -r` from being "
             "handed linux-only wheels")
-    control_pins, control_unmarked = _requirements_marker_census(
+    control = _requirements_marker_census(
         "a-pkg==1.0 ; sys_platform == 'linux'\n"
         "b-pkg==2.0\n"
         "c-pkg==3.0 ; sys_platform == 'win32'\n"
         "    # via a-pkg\n",
-        "sys_platform == 'linux'")
-    if (control_pins, control_unmarked) != (3, ["b-pkg", "c-pkg"]):
+        ["sys_platform == 'linux'"])
+    if control != (3, ["b-pkg", "c-pkg"], []):
         raise AssertionError(
-            f"the marker census miscounted its own control: "
-            f"{(control_pins, control_unmarked)}, expected (3, ['b-pkg', 'c-pkg']). A marked pin "
-            f"must count as marked, a pin with no marker and a pin with the wrong platform must "
-            f"both be reported, and an indented `# via` comment must not count as a pin - "
-            f"otherwise the live check below reports a clean install file whatever it does")
-    for marker in environments:
-        pins, unmarked = _requirements_marker_census(
-            REQUIREMENTS.read_text(encoding="utf-8"), str(marker))
-        if pins != len(entries):
-            raise AssertionError(
-                f"the marker census counts {pins} pinned lines while the lock comparison counted "
-                f"{len(entries)}: the two readers disagree about what a pin line is, so one of "
-                f"them skips lines and the census is checking part of the file")
-        if unmarked:
-            raise AssertionError(
-                f"{len(unmarked)} of {pins} pinned lines in {REQUIREMENTS.name} carry no "
-                f"`{marker}` marker, although [tool.uv].environments resolves this lock for that "
-                f"platform alone: {unmarked[:12]}. The image installs from this file with "
-                f"`--no-deps` and would not notice, but the markers are what stop any other "
-                f"`pip install -r` from being handed linux-only wheels, and a resolver that reads "
-                f"the lock's `resolution-markers` header differently writes these same pins "
-                f"without them - which every name/version check above passes. Regenerate with the "
-                f"uv the image pins, not the one on PATH")
+            f"the marker census miscounted its own control: {control}, expected "
+            f"(3, ['b-pkg', 'c-pkg'], []). A marked pin must count as marked, a pin with no marker "
+            f"and a pin scoped to an undeclared platform must both be reported, an indented `# via` "
+            f"comment must not count as a pin, and with one declared platform nothing may be "
+            f"reported as absent - otherwise the live check below reports a clean install file "
+            f"whatever it does")
+    # Two declared platforms: a line scoped to one of them is correct, not a failure. The census
+    # used to demand that every line carry every declared platform, which reddens all 197 lines at
+    # once the day someone adds a second environment - on an export that is entirely right.
+    control_two = _requirements_marker_census(
+        "a-pkg==1.0 ; sys_platform == 'linux'\n"
+        "d-pkg==4.0 ; sys_platform == 'darwin'\n",
+        ["sys_platform == 'linux'", "sys_platform == 'darwin'"])
+    if control_two != (2, [], []):
+        raise AssertionError(
+            f"the marker census fails closed on a lock resolved for two platforms: {control_two}, "
+            f"expected (2, [], []). Each pin line has to be checked against the declared set, not "
+            f"against every platform in turn, or widening [tool.uv].environments reads as a broken "
+            f"install file and the cost of that red is someone re-resolving a correct one")
+    # The same platform spelled two ways: a manifest declaring double quotes, uv's export writing
+    # single. A raw substring test reads that as no marker anywhere.
+    control_quotes = _requirements_marker_census(
+        "a-pkg==1.0 ; sys_platform == 'linux'\n", ['sys_platform == "linux"'])
+    if control_quotes != (1, [], []):
+        raise AssertionError(
+            f"the marker census cannot see a platform declared with double quotes: {control_quotes}, "
+            f"expected (1, [], []). uv writes `sys_platform == 'linux'`; a manifest is free to write "
+            f"`sys_platform == \"linux\"`, and if the two do not compare, every pin line reads as "
+            f"unmarked purely because of a quote character")
+    # A declared platform that no line mentions is the export having dropped that platform's pins -
+    # a different failure from a line losing its marker, and it has to be named separately.
+    control_absent = _requirements_marker_census(
+        "a-pkg==1.0 ; sys_platform == 'linux'\n",
+        ["sys_platform == 'linux'", "sys_platform == 'darwin'"])
+    if control_absent != (1, [], ["sys_platform == 'darwin'"]):
+        raise AssertionError(
+            f"the census did not report a declared platform that no pin line mentions: "
+            f"{control_absent}, expected (1, [], [\"sys_platform == 'darwin'\"]). If it stays quiet "
+            f"here, an export that dropped a whole platform's lines passes while the install file "
+            f"installs less than the lock resolved")
+    pins, off_platform, absent_platforms = _requirements_marker_census(
+        REQUIREMENTS.read_text(encoding="utf-8"), [str(marker) for marker in environments])
+    if pins != len(entries):
+        # One parser now counts both, so a disagreement here means the file pins one distribution
+        # more than once: the dict reader collapses the repeats and the census counts the lines,
+        # and the checks above would each pass on whichever line happened to come last.
+        raise AssertionError(
+            f"the marker census counts {pins} pinned lines while the lock comparison counted "
+            f"{len(entries)}: the file repeats a distribution name, so one reader collapses the "
+            f"repeats and the other does not, and the comparison above is checking part of the file")
+    if off_platform:
+        raise AssertionError(
+            f"{len(off_platform)} of {pins} pinned lines in {REQUIREMENTS.name} carry no marker "
+            f"naming a platform [tool.uv].environments declares ({[str(m) for m in environments]}), "
+            f"so they are unscoped or scoped elsewhere: {off_platform[:12]}. The image installs from "
+            f"this file with `--no-deps` and would not notice, but the markers are what stop any "
+            f"other `pip install -r` from being handed linux-only wheels, and a resolver that reads "
+            f"the lock's `resolution-markers` header differently writes these same pins without them "
+            f"- which every name/version check above passes. Regenerate with the uv the image pins, "
+            f"not the one on PATH")
+    if absent_platforms:
+        raise AssertionError(
+            f"[tool.uv].environments declares {absent_platforms}, which no pinned line in "
+            f"{REQUIREMENTS.name} mentions: the export carries no pins for a platform the manifest "
+            f"resolves for, so the install file is a subset of the lock and every comparison that "
+            f"walks the lock's own package list would still pass")
 
     # Counted around a fresh export rather than over the temp dir as found, so a directory left
     # by another process's run cannot redden this case.
@@ -764,7 +855,21 @@ def case_textract_overrides_are_still_declared() -> None:
             f"package called six<2, so a correct tighter override would be reported as missing")
     overrides = {_bare_name(str(r))
                  for r in manifest.get("tool", {}).get("uv", {}).get("override-dependencies", [])}
-    missing = [name for name in TEXTRACT_OVERRIDES if name not in overrides]
+    # Both directions compare canonical names, and the control below is why: pip, the resolver and
+    # uv's own output treat `pdfminer.six`, `pdfminer_six` and `pdfminer-six` as one distribution,
+    # so a spelling difference between this list and the manifest must not read either as an
+    # override nobody recorded or as a conflict nobody overrode.
+    spellings = {_normalized(s) for s in ("pdfminer.six", "pdfminer_six", "pdfminer-Six")}
+    if spellings != {"pdfminer-six"}:
+        raise AssertionError(
+            f"package names are not canonicalized the way the resolver sees them: "
+            f"{sorted(spellings)} for three spellings of one distribution. PEP 503 folds case and "
+            f"runs of `-`, `_` and `.` to a single `-`; a comparison that leaves a dot alone calls "
+            f"the same package two names, so a hand-written `pdfminer.six` override would be "
+            f"reported as missing and its deletion as unrecorded")
+    recorded = {_normalized(str(name)) for name in TEXTRACT_OVERRIDES}
+    missing = [name for name in TEXTRACT_OVERRIDES
+               if _normalized(str(name)) not in overrides]
     if missing:
         raise AssertionError(
             f"the textract pin conflicts are no longer overridden for {missing}: the "
@@ -780,7 +885,7 @@ def case_textract_overrides_are_still_declared() -> None:
     # long after the override that produced it is gone. Deleting such an override leaves all the
     # other cases green and moves the package back on the next `uv lock` - which for pdfminer-six
     # means back to the version that carries the advisories the bump landed to clear.
-    unrecorded = sorted(overrides - {name.lower() for name in TEXTRACT_OVERRIDES})
+    unrecorded = sorted(overrides - recorded)
     if unrecorded:
         raise AssertionError(
             f"[tool.uv] override-dependencies declares {unrecorded}, which "
