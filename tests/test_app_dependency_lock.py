@@ -78,11 +78,18 @@ Cases:
      (0.13.4), a manifest `version` bump with `uv.lock` untouched passes `uv sync --frozen
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
-     `environments`, whatever the resolver adds). The job also installs uv itself, and the same
-     advisory floor that holds the image's uv (case 3) is applied to that step here by the same
-     reader: uv is what fetches the locked set and validates the TLS of every wheel it downloads,
-     and the step is not a Dockerfile `RUN`, so the image check never saw it and the two copies of
-     the pin could move apart with every case green. The job also has to name every tracked guard
+     `environments`, whatever the resolver adds). The job also installs uv itself, exactly once, in
+     a step this case can read, and the same advisory floor that holds the image's uv (case 3) is
+     applied to that step here by the same reader: uv is what fetches the locked set and validates
+     the TLS of every wheel it downloads, and the step is not a Dockerfile `RUN`, so the image check
+     never saw it and the two copies of the pin could move apart with every case green. The step has
+     to be *present* as well as pinned (measured 2026-11-27 on the pre-fix case: replacing it with
+     `uses: astral-sh/setup-uv@v6`, and deleting it outright, both passed 8/8 - the job then resolves
+     and TLS-validates the whole locked set with a uv no case has ever read, which is the exact
+     situation the image's pin exists to escape, reported green). The reader sees `pip install` /
+     `python -m pip install` spellings with an `==` pin (see `_uv_install_of`); a uv install written
+     any other way is invisible to it, so the count below is what keeps "invisible" from being
+     silently re-read as "absent". The job also has to name every tracked guard
      under `tests/` - a tracked `.py` there whose top-level statements hold a
      `__name__ == "__main__"` comparison: a module-level `if` (its `else:` arm too - `elif` and
      `else` both live in `orelse`), an `elif` arm of one, or such an
@@ -673,6 +680,17 @@ def _uv_install_state_of_command(command: str) -> str:
     if "below" in states:
         return "below"
     return "unreadable" if "unreadable" in states else "ok"
+
+
+def _uv_install_steps(commands: list[str]) -> list[str]:
+    """The commands that install uv, decided by the same reader the floor uses.
+
+    Split out because the job's uv has to be *counted* as well as floored: a uv install the reader
+    does not recognise (`uses: astral-sh/setup-uv@v6`, `pipx install uv`, the `curl | sh` installer)
+    classifies as `not_uv`, which on its own reads as "nothing to check" rather than as "the tool is
+    somewhere else" (measured 2026-11-27: a workflow whose uv step became a setup action passed the
+    case that only floored what it could see)."""
+    return [command for command in commands if _uv_install_of(command)[0]]
 
 
 def _build_toolchain_problems(dockerfile: str) -> list[str]:
@@ -1580,7 +1598,34 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 f"the job's uv-install reader classified {fixture!r} as {seen!r}, expected "
                 f"{expected!r}. A uv install the reader misses is a floor nothing enforces: the job "
                 f"then resolves the lock with a uv the image's own pin exists to exclude")
-    bad = {c: _uv_install_state_of_command(c) for c in commands
+    # The install step has to exist in a form this case can read, not merely be pinned when present:
+    # the floor is worth nothing if the job moved its uv somewhere the reader does not look, and the
+    # count is what turns that silent move into a red. Controlled on synthetic command lists first,
+    # because the shipped workflow holds only the one legal spelling.
+    for fixture_commands, expected in (
+        (["uses: astral-sh/setup-uv@v6", "uv sync --locked --extra dev",
+          "python -m pip install --no-cache-dir ruff"], 0),
+        (["python -m pip install --no-cache-dir uv==0.13.4", "uv sync --locked --extra dev"], 1),
+        (["pipx install uv", "curl -LsSf https://astral.sh/uv/install.sh | sh",
+          "uv sync --locked --extra dev"], 0),
+    ):
+        seen = len(_uv_install_steps(fixture_commands))
+        if seen != expected:
+            raise AssertionError(
+                f"the uv-install reader counted {seen} installs in {fixture_commands}, expected "
+                f"{expected}. A uv install it cannot see is a uv no floor holds, so the count that "
+                "enforces the step's presence is only as good as the reader's spelling list")
+    installs = _uv_install_steps(commands)
+    if len(installs) != 1:
+        raise AssertionError(
+            f"{GUARDS_WORKFLOW.relative_to(REPO_ROOT)} must install uv itself, in exactly one step "
+            f"this case can read: found {len(installs)} ({installs}) among {commands}. uv is what "
+            "fetches the locked set and validates the TLS of every wheel it downloads, so a job that "
+            "gets uv from a setup action, a script or the runner image instead resolves the lock and "
+            "trusts the web with a tool no case here has ever read - the situation the image's own "
+            "pin exists to escape, reported green (measured 2026-11-27: both a setup-action form and "
+            "no install step at all passed the case that only pinned what it could see)")
+    bad = {c: _uv_install_state_of_command(c) for c in installs
            if _uv_install_state_of_command(c) in ("below", "unpinned", "unreadable")}
     if bad:
         floor = ".".join(map(str, MIN_IMAGE_UV_VERSION))
