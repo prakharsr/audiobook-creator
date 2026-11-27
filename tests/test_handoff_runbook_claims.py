@@ -28,6 +28,12 @@ pipeline on the SAME line can lend it a half. Four controls hold the four ways t
 live snapshot fence holds steps 0, 1, 1c and 2, so fence-bounding alone left that open, measured
 2026-11-27), `control_snapshot_pipelines_on_one_line_are_read_apart` (halves from two pipelines
 folded onto one line, measured 2026-11-27) and `control_extraction_survives_a_reworded_comment_line`.
+Two more hold what that extraction reads rather than how it is found:
+`control_a_joiner_inside_a_quoted_program_does_not_split` (a `;` sitting inside a quoted program, in
+single *and* double quotes - without quote tracking the step stops looking like a filter at all and
+the guard checks one snapshot step fewer, silently) and
+`control_definitions_outside_the_plain_shape_are_invisible_to_both_sides` (step 0's grep, this file's
+name reader and the app's own `python-dotenv` all keying on one shape, in both directions).
 A test speaks for the
 shipped system - behaviour, config, prompts, and the command blocks an operator actually types -
 and a needle sentence turns every later edit of that text into a red run nobody broke. The number
@@ -99,7 +105,13 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from io import StringIO
 from pathlib import Path
+
+# The app's own reader for `.env`, used here to decide which spellings of a name are live. It is a
+# locked runtime dependency (`pyproject.toml`, `uv.lock`), so the guard and the shipped code parse the
+# file with the same grammar rather than with a hand-written guess at it.
+from dotenv import dotenv_values
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HANDOFF = REPO_ROOT / "docs" / "prerelease_productionize_implementation_handoff.md"
@@ -121,6 +133,14 @@ CREDENTIAL_NAME_RE = re.compile(r"(?:\A|[A-Z0-9_]+_)(?:KEY|TOKEN|SECRET|PASSWORD
 CREDENTIAL_SUBSTRING_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
 
 
+# The one shape this file and step 0 share: a name at column 0 with its `=` immediately after it.
+# `control_definitions_outside_the_plain_shape_are_invisible_to_both_sides` holds that step 0's own
+# grep selects exactly this shape and no more, so neither side can move to a wider or narrower one
+# without reddening that control; the app's reader honours more of it, which is the limit the runbook
+# states and that control pins from the parser too.
+ENV_DEFINITION_RE = re.compile(r"(?m)^([A-Z0-9_]+)=(.*)$")
+
+
 def env_sample_definitions() -> dict[str, str]:
     """Every NAME=value that `.env_sample` defines. `.env` is read-denied in this sandbox; the
     sample is tracked, so it is the list of names the block can actually meet."""
@@ -128,7 +148,7 @@ def env_sample_definitions() -> dict[str, str]:
         raise AssertionError(
             f"{ENV_SAMPLE.relative_to(REPO_ROOT)} is missing, so no fixture can say what `.env` holds"
         )
-    return dict(re.findall(r"(?m)^([A-Z0-9_]+)=(.*)$", ENV_SAMPLE.read_text(encoding="utf-8")))
+    return dict(ENV_DEFINITION_RE.findall(ENV_SAMPLE.read_text(encoding="utf-8")))
 
 
 def fixture_from_env_sample(grep_pattern: str) -> tuple[list[str], list[str]]:
@@ -925,23 +945,36 @@ def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
 
 def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() -> None:
     """Step 0's grep and `env_sample_definitions()` select one shape - a name at column 0 - and the
-    app reads more than that shape.
+    app's own reader honours more of it.
 
-    Measured 2026-11-28 with the locked `python-dotenv` 1.2.2: `NAME=v`, `  NAME=v` and
-    `export NAME=v` all come back with their values, so a knob spelled either of the last two ways is
-    live in the render and absent from the snapshot, and the redaction fixture this file derives from
-    `env_sample_definitions()` shrinks by the same amount. Today's failure direction is a silent
-    omission, not a leak: the widened spellings never reach the `sed`, so nothing unredacted enters
-    the log dir. That is only true while both sides key on the same shape - widen the grep alone and
-    an indented `*_API_KEY=` line would reach the `sed` unanchored and be copied in cleartext - so
-    what is pinned here is the pair agreeing, not either side being right.
+    Measured 2026-11-28 with the locked `python-dotenv` 1.2.2: `NAME=v`, `  NAME=v`, `export NAME=v`,
+    `NAME = v` and a quoted `'NAME'=v` all come back with their values, and a later spelling of a name
+    the file has already defined **wins**. So a knob spelled any of those ways is live in the render
+    and absent from the snapshot, and the redaction fixture this file derives from
+    `env_sample_definitions()` shrinks by the same amount. That direction is an omission, not a leak:
+    the widened spellings never reach the `sed`, so nothing unredacted enters the log dir - only true
+    while both sides key on the same shape, because widen the grep alone and an indented `*_API_KEY=`
+    line reaches the `sed` unanchored and is copied in cleartext. There is a third direction, which
+    the runbook's "look for the other spellings" advice does not reach: with `KNOB=plain` earlier in
+    the file and `  KNOB=indented` later, the app reads `indented` while the snapshot records `plain`,
+    so a knob that is *present* in the snapshot can carry a value no render ever used, and the
+    operator is never told to go looking. Pinned here and stated in step 0's comment.
 
-    Two teeth. The shipped filter, run through real grep, answers for all three spellings of one
+    Three teeth. (1) The shipped filter, run through real grep, answers for all three spellings of one
     defined knob and one defined credential: only the column-0 lines survive, the credential's value
-    withheld and its indented sibling gone entirely. And `.env_sample` itself holds no definition in a
-    spelling the reader skips - the day someone writes `export FOO=` into the sample, claim 2 loses
-    that name from its cross-check with no error to show, because the fixture is built from what the
-    reader can see."""
+    withheld and its indented sibling gone entirely - and `python-dotenv` answers that same input with
+    the *last* spelling, which is the shadowing pair above. (2) Step 0's grep run over `.env_sample`
+    itself yields exactly the names `env_sample_definitions()` returns, and the same pair is held over
+    one name per spelling, because a sample written entirely at column 0 cannot see a reader
+    widening: with the reader regex widened to `^[ \t]*(?:export[ \t]+)?` and step 0's grep left
+    alone, the sample-level comparison still passed on all 64 names (measured 2026-11-28) while the
+    two shapes had moved apart. That is the pair agreeing, which an earlier version of this docstring
+    claimed while its code held one side. (3) `python-dotenv` and `env_sample_definitions()` define the
+    same names over `.env_sample`, compared against the parser itself instead of a hand-written
+    pattern for the spellings one review had enumerated: `NAME = v` and `'NAME'=v` are honoured by the
+    parser and were missed by that pattern, so they were invisible on *both* sides of the difference -
+    renaming one credential line to `NAME = v` dropped it from the defined-name set (64 to 63) and
+    from the redaction fixture's credentials (6 to 5) with all 20 cases green, measured 2026-11-28."""
     text = _handoff_text()
     live_grep, live_sed = step0_filters(text)
     defs = env_sample_definitions()
@@ -959,14 +992,61 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
             f"step 0's filter answered {kept} for the three spellings dotenv all honours; the shape it "
             f"selects is `{live_grep}`, so only the column-0 lines belong in the snapshot - and an "
             "indented credential reaching the sed would be copied there in cleartext")
-    widened_names = set(re.findall(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)=",
-                                   ENV_SAMPLE.read_text(encoding="utf-8")))
-    missed = sorted(widened_names - set(defs))
-    if missed:
+    # The shadowing pair, on the input this control already writes. Both answers are pinned so the
+    # direction the runbook and `docs/decisions.md` entry 13 tell the operator stays true: dotenv
+    # takes the last spelling, the snapshot keeps the first, and nothing else here says so.
+    app_value = dotenv_values(stream=StringIO(stdin)).get(knob)
+    if app_value != "exported" or f"{knob}=plain" not in kept:
         raise AssertionError(
-            f".env_sample defines {missed} in a spelling that starts with whitespace or `export`, which "
-            "`env_sample_definitions()` skips: the fixture this file redacts, and the names claim 2 "
-            "cross-checks, would quietly drop them while every case printed ok")
+            f"for {stdin!r} the app reads {app_value!r} where the snapshot keeps "
+            f"{[ln for ln in kept if ln.startswith(knob)]}. Step 0's comment and `docs/decisions.md` "
+            "entry 13 state that gap in one direction (a missing knob) while the render actually "
+            "prefers the later spelling, so whichever side moved, the sentence that tells the operator "
+            "what to read out of the snapshot has to move with it")
+    sample_text = ENV_SAMPLE.read_text(encoding="utf-8")
+    grep_names = {line.split("=", 1)[0]
+                  for line in _run_step0_pipeline(live_grep, live_sed, sample_text).splitlines()}
+    grep_only = sorted(grep_names - set(defs))
+    reader_only = sorted(set(defs) - grep_names)
+    if grep_only or reader_only:
+        raise AssertionError(
+            f"step 0's own grep run over `.env_sample` and `env_sample_definitions()` no longer "
+            f"select one name set: the grep alone selects {grep_only}, the reader alone "
+            f"{reader_only}. Either side moved to a different shape while the other stayed put, and "
+            "each of those states has a silent failure - a name the grep cannot select is a live knob "
+            "the snapshot never mentions, and a name the grep selects that the redaction rule does "
+            "not know is a value copied to the log dir in cleartext.")
+    # The same pair held over the spellings the sample does not happen to contain, because a sample
+    # written entirely at column 0 cannot tell a widened reader from a stable one: with the reader
+    # regex widened to `^[ \t]*(?:export[ \t]+)?` and step 0's grep left alone, the comparison above
+    # still passed on all 64 names (measured 2026-11-28) while the two shapes had moved apart - which
+    # is the state where an indented credential reaches the `sed` in cleartext or a live knob leaves
+    # the snapshot unmentioned. One distinct name per spelling, so a name that becomes visible to one
+    # side cannot hide behind another spelling of a name both sides already select.
+    shape_probe = ("GUARD_SHAPE_A=plain\n  GUARD_SHAPE_B=indented\n"
+                   "export GUARD_SHAPE_C=exported\nGUARD_SHAPE_D = spaced\n")
+    probe_grep = sorted({line.split("=", 1)[0] for line in
+                         _run_step0_pipeline(live_grep, "s/$//", shape_probe).splitlines()})
+    probe_reader = sorted({name for name, _ in ENV_DEFINITION_RE.findall(shape_probe)})
+    if probe_grep != probe_reader:
+        raise AssertionError(
+            f"over {shape_probe!r} step 0's grep selects {probe_grep} and this file's name reader "
+            f"selects {probe_reader}. The two are meant to key on one shape - a name at column 0 with "
+            "its `=` immediately after - and a one-sided move is what turns the snapshot into a "
+            "cleartext copy (grep wider) or a record missing a live knob (grep narrower) with every "
+            "case green.")
+    parser_names = set(dotenv_values(ENV_SAMPLE))
+    parser_only = sorted(parser_names - set(defs))
+    reader_blind = sorted(set(defs) - parser_names)
+    if parser_only or reader_blind:
+        raise AssertionError(
+            f"`python-dotenv` and `env_sample_definitions()` disagree about what `.env_sample` "
+            f"defines: the parser alone sees {parser_only}, the reader alone {reader_blind}. A name "
+            "the reader skips is live in the render, absent from the snapshot, and gone from the "
+            "redaction fixture and claim 2's cross-check with every case green - which is why this "
+            "compares the parser's answer to the reader's instead of a hand-written pattern for the "
+            "spellings to look out for: the pattern and the reader agreed on `NAME = v` and `'NAME'=v` "
+            "and both missed them.")
 
 
 def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
@@ -974,7 +1054,7 @@ def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
     `sed -E` program or an ERE can hold all three - and a program with two statements separated by
     `;` is the ordinary shape of one.
 
-    That promise had no fixture: deleting the ten lines that track quotes left all five claims and
+    That promise had no fixture: deleting the quote-tracking lines left all five claims and
     every other control green (measured 2026-11-28), while the module docstring, `_shell_commands`
     and this splitter's own comment all still promised quote-awareness. The mis-read it would have
     allowed is fail-open, not loud: split at a `;` inside the `sed` program, the grep and the
@@ -1000,6 +1080,23 @@ def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
             "read as a filter at all and the guard checks one snapshot step fewer than the runbook "
             "ships")
     check_every_snapshot_filter_is_checked(doctored)
+    # The double-quoted half of the same branch, which no fixture reached: narrowing
+    # `if char in "\"'":` to single quotes alone left every claim and control green (measured
+    # 2026-11-28) while a step that carries its snapshot target inside a double-quoted `bash -c`
+    # program depends on it. Read as one command it is a filter; a splitter blind to double quotes
+    # ends the command at the `;` inside those quotes, the segment that holds the `tee` target stops
+    # carrying the grep or the sed, and the step disappears from the checked set.
+    dq_line = (f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{sed_program}' "
+               f'| xargs -I{{}} bash -c "cp {{}} /tmp/x; tee ~/tts_bump_logs/{SNAPSHOT_TARGET}"')
+    dq_doctored = text + "\n```bash\n" + dq_line + "\n```\n\n"
+    dq_seen = snapshot_filters(dq_doctored)
+    if dq_seen != live + expected:
+        raise AssertionError(
+            f"a snapshot step whose target sits inside a double-quoted program answers {dq_seen}, "
+            f"expected {live + expected}: the splitter ended the command at the `;` inside the double "
+            "quotes, so the segment holding the snapshot target no longer carries the grep or the sed "
+            "and the guard checks one snapshot step fewer than the runbook ships")
+    check_every_snapshot_filter_is_checked(dq_doctored)
 
 
 def control_snapshot_filters_never_pair_two_commands() -> None:
