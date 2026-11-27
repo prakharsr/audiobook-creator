@@ -169,11 +169,11 @@ dependencies = [
     # that one until 20251230, where the loader reads `*.json.gz` through `json.load` and no
     # longer imports pickle at all (read in the shipped wheel on 2026-11-27: `pickle` appears zero
     # times in `cmapdb.py`, and the fence survives). 20251230 is the first clean release (20260107
-    # is later and equally clean but unmeasured here); the extraction gate re-ran at it and both
-    # inputs came back byte-identical to 20251107 - as that single run had them, with no
-    # `PYTHONHASHSEED` pin recorded and the CJK input's line order varying with the process hash
-    # seed, so re-derive the gate rather than quoting those numbers: its commands
-    # are the block below.
+    # is later and equally clean but unmeasured here). What that version was verified against is
+    # narrated once, in the `override-dependencies` block below: its commands, its two inputs and
+    # its pass criterion live there, and that block - not a summary of it - is what a later pin
+    # move has to re-run, because its CJK arm's line order moves with the process hash seed unless
+    # `PYTHONHASHSEED` is pinned.
     # This pin is LLM-relevant rather than an ordinary parsing library: its output is the book
     # text that feeds the character-ID prompts, so a bump changes a model request's input. It was
     # gated by the two-input extraction probe instead of an eval because there is no eval suite
@@ -181,10 +181,9 @@ dependencies = [
     # hashes the text it is handed (`char_id_fingerprint`) plus the model, settings and prompt
     # versions - and no library version - so a bump that moves the text invalidates the char-ID
     # checkpoint on its own, while nothing in a run's provenance records which pdfminer wrote it.
-    # textract requires the 2019 release outright, so every step needs the override below. The
-    # 2019 -> 2025 text change, its char-ID fingerprint cost, and the CJK line-order
-    # nondeterminism are recorded in
-    # docs/prerelease_productionize_implementation_handoff.md ("What is done", WP-C).
+    # textract requires the 2019 release outright, so every step needs the override below, and the
+    # 2019 -> 2025 text change and what it costs the char-ID checkpoint are read at that block
+    # rather than restated here.
     "pdfminer-six==20251230",
     "pillow==12.2.0",
     "pip==24.0",
