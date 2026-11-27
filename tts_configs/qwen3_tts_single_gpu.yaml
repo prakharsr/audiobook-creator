@@ -72,6 +72,11 @@ stages:
     trust_remote_code: true
     # v0.28 rebase (was true): the talker MTP cudagraph rework turned prefix caching
     # off by default; upstream recommends it off when single-GPU headroom is tight.
+    # Taking that rebase whole - caching off, batched tokens 32768, and the stock and
+    # dual-GPU profiles re-synced to match verbatim - was approved by the maintainer on
+    # 2026-09-01, together with leaving the opt-in chunk-ramp and `decode_batch_max_size`
+    # knobs ALONE because no time-to-first-audio measurement was taken for them. Their
+    # absence is a decision, not an oversight.
     enable_prefix_caching: false
     async_scheduling: true
     # v0.28 rebase (was 512): the MTP cudagraph rework raised the stock budget; adopt
@@ -85,8 +90,8 @@ stages:
     # the profile the serve wrapper defaults to (qwen3_tts_dual_gpu.yaml) does not set
     # this key at all, so no other listen covers it. The upstream attribution is
     # contested and unresolvable on this box: this comment has cited #4966 since the
-    # bump, while the 0.28 upgrade handoff's own note cited cd3867c37 / #5048 for the
-    # same knob, and no 0.28 tree remains here to settle which was right.
+    # bump, while the 0.28-era notes cited cd3867c37 / #5048 for the same knob, and no
+    # 0.28 tree remains here to settle which was right.
     silence_ban_frames: 8
     output_connectors:
       to_stage_1: connector_of_shared_memory
