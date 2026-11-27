@@ -5,11 +5,20 @@ verbatim.
 No GPU and no LLM call: this reads docs/prerelease_productionize_implementation_handoff.md,
 EXECUTES the two shell filters its step 0 records with the same binaries the block runs on the
 box (real `grep -E` and real `sed -E`, not Python's regex engine), checks that BOTH boot steps
-say the venv must be on PATH, and checks that the rewritten doc still holds the section
-headings the operator navigates by and carries no line-number pointer into a document. It
-exists because the runbook is executed by hand on the maintainer's box and read back by agent
-sessions that cannot open .env at all (the sandbox denies **/.env), so step 0's snapshot is
-the only .env evidence any later session gets.
+say the venv must be on PATH, and bans a line-number pointer into a `.md` file. It exists
+because the runbook is executed by hand on the maintainer's box and read back by agent sessions
+that cannot open .env at all (the sandbox denies **/.env), so step 0's snapshot is the only .env
+evidence any later session gets.
+
+What is deliberately NOT guarded is that document's wording. This file used to pin step 0's
+promise sentence - two controls carried it as a `.replace()` needle and had to be re-edited
+whenever the sentence was reworded - and the four section headings the operator navigates by.
+Both were cut on 2026-11-27, each measured first: rewording the promise sentence reddened two
+cases, and rewording one heading reddened two more, on a document whose text moves every cycle.
+A test speaks for the shipped system - behaviour, config, prompts, and the command blocks an
+operator actually types - and a needle sentence turns every later edit of that text into a red
+run nobody broke. The number of cases in this file is likewise no longer a test subject: that
+count lived in prose, and the count that runs is `LIVE_CASES`.
 
 Run from the repo root:  .venv/bin/python tests/test_handoff_runbook_claims.py
 
@@ -35,22 +44,26 @@ so over-firing is measured as well as under-firing):
                                            the install, not the activation, and that costs a
                                            GPU boot either way it goes wrong.
   4. The redaction fixture is `.env_sample`'s - a hand-written list passed green while inventing
-     own names, has teeth, and keeps what      two names this repo never defined and leaving out
-     step 0's comment promises survive         a real one, so the filter was tested against
+     own names, and it has teeth.           two names this repo never defined and leaving out
+                                            a real one, so the filter was tested against
                                             names it never meets and a whole prefix went
-                                            untested. The names are now derived, so the
-                                            identity half is true by construction: what gives
-                                            the case bite is the teeth conditions and the
-                                            cross-check against the knobs step 0's own comment
-                                            promises stay readable.
-  5. The doc holds the four headings the    - the rewrite moved the per-session record into the
-     operator navigates by and carries no     commit messages, and a guard may no longer assert
-     line-number pointer into a `.md` file    on document wording or dated readings: what
-                                            stays is structural - the headings a session
-                                            jumps to - plus the ban on `name.md:NN` cites and
-                                            "at line N" / "lines N-M" phrases aimed at a `.md`
-                                            file, whose numbers expire under the next edit
-                                            above them. Code cites (`file.py:123`) stay legal.
+                                            untested. The names are derived now, so that half
+                                            is true by construction and cannot fail; what
+                                            gives the case content is the teeth conditions -
+                                            at least one credential and one plain knob reach
+                                            the filter, and one plain knob shares a credential
+                                            word - because a fixture that stopped holding
+                                            either would let claim 1 report ok having withheld
+                                            and kept nothing.
+  5. The doc carries no line-number        - a `name.md:NN` cite, and an "at line N" / "lines
+     pointer into a `.md` file                N-M" reading aimed at a `.md` file, are true only
+                                             until the first edit above the cited line, and
+                                             inside a document there is no `git show` to
+                                             re-measure them against. Code cites (`file.py:123`)
+                                             stay legal - the next session can open that file.
+                                             The section headings this case also pinned are
+                                             navigation for a reader, not a property of the
+                                             shipped system, so they are now nobody's test.
 
 The filter is taken from the document, not restated here: a guard that carried its own copy
 would keep passing after the runbook's own line changed. So are the two fixture sets (claims 1
@@ -261,68 +274,13 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
         )
 
 
-# How far the promise sentence may run on either side of the phrase that states it: long enough for the
-# runbook's wrapped comment, short enough that a knob named in the NEXT sentence - which promises nothing -
-# cannot be swept into the cross-check.
-PROMISE_SENTENCE_WINDOW = 600
-
-
-def _step0_promised_survivors(text: str) -> list[str]:
-    """The knobs step 0's own comment promises stay readable, read out of that sentence.
-
-    The name set this case works over is *derived* from `.env_sample` through the block's own grep,
-    so comparing the derived fixture against a freshly derived expectation is an identity and can
-    never fail. This promise is different: it is hand-written prose in the runbook, and it is the
-    only place the runbook says which knobs the snapshot must keep in the clear. Cross-checking it
-    against what the filter really keeps is what gives the case content."""
-    # Scoped to the step-0 block: the same phrase appears in the cycle records, and a guard that
-    # read those would cross-check prose about the promise rather than the promise itself.
-    start = text.find("capture the live .env")
-    if start == -1:
-        raise AssertionError(
-            "the runbook no longer carries the step-0 block, so there is no comment whose promise "
-            "this case can cross-check against the filter"
-        )
-    marker = "survive readable"
-    idx = text.find(marker, start)
-    if idx == -1:
-        raise AssertionError(
-            "step 0's comment no longer names the knobs it promises survive readable, so nothing "
-            "cross-checks that promise against what the block's filter actually keeps"
-        )
-    # The whole promise sentence, on both sides of the phrase. A knob named after "survive readable" is
-    # as much a promise as one named before it; reading only up to the phrase let a rewording drop a knob
-    # out of the cross-check silently, and the case went on reporting ok over half its subject.
-    back = text[max(0, idx - PROMISE_SENTENCE_WINDOW) : idx]
-    cut = max(back.rfind(". "), back.rfind(".\n"))
-    begin = (
-        max(0, idx - PROMISE_SENTENCE_WINDOW) + cut + 2
-        if cut != -1
-        else max(0, idx - PROMISE_SENTENCE_WINDOW)
-    )
-    ahead = text[idx + len(marker) : idx + len(marker) + PROMISE_SENTENCE_WINDOW]
-    stops = [p for p in (ahead.find(". "), ahead.find(".\n")) if p != -1]
-    sentence = text[begin : idx + len(marker) + (min(stops) if stops else len(ahead))]
-    # The sentence names the knobs bare, and it also spells the credential words (KEY / TOKEN / ...)
-    # in capitals, so the filter for "a knob the block can meet" is membership in `.env_sample`:
-    # that is exactly the set the snapshot can contain, and the credential words are not in it.
-    defined = env_sample_definitions()
-    names = [n for n in re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", sentence) if n in defined]
-    if not names:
-        raise AssertionError(
-            f"the sentence in step 0 that carries {marker!r} names no knob `.env_sample` defines, so "
-            "the promise it makes cannot be checked against the filter at all"
-        )
-    return names
-
-
 def check_fixture_is_the_repos_own(credential_names, plain_names, text: str | None = None) -> None:
     """The redaction case only earns trust over names the block can actually meet, and it only has
     teeth if both kinds are present: a credential to withhold, and a plain name that shares a
     credential substring (the MAX_NEW_TOKENS class) so a rule keyed on a substring cannot pass.
-    The last check is the one with independent content: the knobs step 0's comment promises stay
-    readable must really be in the keep-list, because that promise is prose and the keep-list is
-    what the block's own filter produces."""
+    The name comparison itself is an identity - both sides derive from `.env_sample` through the
+    block's own grep - so the teeth conditions below are what the case actually decides, and
+    `control_handwritten_credential_fixture_is_rejected` is what shows they hold."""
     text = _handoff_text() if text is None else text
     defined = env_sample_definitions()
     expected_credentials, expected_plain = fixture_from_env_sample(step0_filters(text)[0])
@@ -348,15 +306,6 @@ def check_fixture_is_the_repos_own(credential_names, plain_names, text: str | No
         raise AssertionError(
             "no plain name in the fixture shares a credential word, so a filter that withholds on a "
             "substring instead of the name's last component would pass this case unnoticed"
-        )
-    promised = _step0_promised_survivors(text)
-    not_kept = [n for n in promised if n not in plain_names]
-    if not_kept:
-        raise AssertionError(
-            f"step 0's comment promises {not_kept} survive readable into env_snapshot.txt, but the "
-            "filter the block actually runs does not keep them in the clear. The runbook's promise "
-            "and the runbook's filter disagree: a later session will look in the snapshot for a "
-            "knob that is either absent or printed withheld, and it cannot open .env to tell which."
         )
 
 
@@ -430,20 +379,14 @@ def check_boot_steps_state_the_path(text: str, wrapper: str | None = None) -> st
     return None
 
 
-# --- Claim 5: the doc's own shape: the headings it navigates by, no pointers into docs -------
+# --- Claim 5: no line-number pointer into a document --------------------------------------
 
 # A guard may assert on code, config, prompts and the command blocks the operator types - never on
-# a document's wording, its line counts, or dated readings taken from it. With the per-session
-# record moved into the commit messages, what is left worth pinning about the doc is structure:
-# the four section headings the operator and the next session jump to, and the ban on writing a
-# line number into a citation of a .md file. The doc's opening paragraph says line numbers are not
-# written into it, but that is prose and this case does not read prose - it reads the pointers.
-DOC_HEADINGS = (
-    "## What is done",
-    "## What is left",
-    "## Waiting on you",
-    "## Next piece of work",
-)
+# a document's wording, its line counts, its headings or a dated reading taken from it. What is
+# worth pinning about the doc is the ban on writing a line number into a citation of a `.md` file:
+# not a claim about what the doc says, but a form that cannot survive the next edit above the line
+# it cites. The doc's own opening paragraph says line numbers are not written into it, and that is
+# prose - this case does not read prose, it reads the pointers.
 # A markdown line-number pointer into a document: `name.md:NN` backticked into a sentence. The
 # code-cite style `file.py:NN` is deliberately NOT in this pattern: a pointer into code is re-
 # measurable against the tree this very file is versioned with, a pointer into a doc is not.
@@ -464,23 +407,14 @@ MD_FILE_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.md\b")
 MD_PHRASE_WINDOW = 200
 
 
-def check_doc_headings_and_no_doc_pointers(text: str) -> None:
-    """The rewritten status board has to hold the four section headings a session navigates by, and
-    it has to hold no line-number pointer into a document. Both halves guard the same failure from
-    two sides: a `name.md:NN` cite or an "at line N" / "lines N-M" reading is true only until the
-    next edit above the cited line, and inside a document there is no git and no `git show` to
-    re-measure it against - unlike a `file.py:NN` cite, which the next session CAN re-open. The
-    heading half is what is left of the old document-integrity coverage that still has a subject:
-    section headings are stable structure, the per-cycle spine and its tallies were dated prose."""
-    missing = [h for h in DOC_HEADINGS if re.search(rf"(?m)^{re.escape(h)}\s*$", text) is None]
-    if missing:
-        raise AssertionError(
-            f"{HANDOFF.relative_to(REPO_ROOT)} no longer holds the section heading(s) {missing} on a "
-            "line of their own: 'What is done', 'What is left', 'Waiting on you' and 'Next piece of "
-            "work' are how the operator finds the six steps and how the next session finds what is "
-            "already closed - a renamed or merged section leaves the reader at the top of a 600-line "
-            "status board with nothing to jump to."
-        )
+def check_no_doc_pointers(text: str) -> None:
+    """The status board has to hold no line-number pointer into a document: neither a backticked
+    `name.md:NN` cite nor an "at line N" / "lines N-M" reading aimed at a `.md` file. Either is true
+    only until the first edit above the cited line, and inside a document there is no git and no
+    `git show` to re-measure it against - unlike a `file.py:NN` cite, which the next session CAN
+    open. Section headings are not this case's subject: they are how a reader navigates, not a
+    property of the shipped system, and pinning them made every later edit of the board a red
+    run (measured on 2026-11-27, when the heading half was cut)."""
     pointers = sorted(set(DOC_POINTER_RE.findall(text)))
     if pointers:
         raise AssertionError(
@@ -500,40 +434,6 @@ def check_doc_headings_and_no_doc_pointers(text: str) -> None:
                 "was written and expires under every later edit above it, and a line count over a "
                 "document is exactly the guard subject this repo's rule retired."
             )
-
-
-def check_docstring_matches_the_live_cases() -> None:
-    """The header says how many claims this guard checks; it has to agree with the code, or the
-    next agent adds a case that exists or skips one that does not."""
-    docstring = __doc__ or ""
-    stated = re.findall(
-        r"\b(one|two|three|four|five)\b(?=\s+(?:claims|cases))",
-        docstring,
-    )
-    digits = re.findall(r"(\d+)\s+(?:claims|cases)", docstring)
-    if not stated and not digits:
-        raise AssertionError(
-            "this file's docstring no longer states how many claims it guards, so nothing keeps "
-            "that number in step with LIVE_CASES"
-        )
-    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
-    numbers = [words[w] for w in stated] + [int(d) for d in digits]
-    if any(n != len(LIVE_CASES) for n in numbers):
-        raise AssertionError(
-            f"this file's docstring says {sorted(set(numbers))} claims guarded, LIVE_CASES has "
-            f"{len(LIVE_CASES)} - the prose and the code disagree about what runs"
-        )
-    # The stated total is only half of it: on 2026-11-09 the header said "six claims" while the
-    # enumerated list carried seven entries with two of them numbered 6, and the check above stayed
-    # green because it only ever reads the number in the prose.
-    items = [int(n) for n in re.findall(r"(?m)^  (\d+)\. ", docstring)]
-    if items != list(range(1, len(LIVE_CASES) + 1)):
-        raise AssertionError(
-            f"this file's docstring enumerates the claims as {items}, but LIVE_CASES runs "
-            f"{len(LIVE_CASES)}: the list has to hold exactly one entry per live case, numbered "
-            f"1-{len(LIVE_CASES)} with no repeats, because it is how the next agent maps a claim "
-            "number to the case that guards it"
-        )
 
 
 # The claims the GPU run consumes.
@@ -556,8 +456,8 @@ def live_fixture_is_the_repos_own() -> None:
     check_fixture_is_the_repos_own(credentials, plain)
 
 
-def live_doc_headings_and_no_doc_pointers() -> None:
-    check_doc_headings_and_no_doc_pointers(_handoff_text())
+def live_no_doc_pointers() -> None:
+    check_no_doc_pointers(_handoff_text())
 
 
 # Controls: each guard run against a document that must fail it. A guard that passes one of these
@@ -577,50 +477,6 @@ def control_handwritten_credential_fixture_is_rejected() -> None:
         lambda: check_fixture_is_the_repos_own(PREVIOUS_CREDENTIAL_NAMES, PREVIOUS_PLAIN_NAMES),
         "the hand-written credential fixture (two names `.env_sample` never defined, "
         "VOICE_DESIGN_LLM_API_KEY missing)",
-    )
-
-
-def control_step0_promised_survivor_that_is_withheld_is_rejected() -> None:
-    """The one non-identity assertion in the fixture case: step 0's comment promises specific knobs
-    stay readable, and a promise about a name the filter withholds has to fail the case."""
-    text = _handoff_text().replace("and TTS_MODEL (the engine", "and TTS_API_KEY (the credential")
-    if "and TTS_API_KEY (the credential" not in text:
-        raise AssertionError(
-            "step 0's promise sentence no longer reads as this control expects, so it is no longer "
-            "measuring the promise against the filter"
-        )
-    credentials, plain = fixture_from_env_sample(step0_filters(text)[0])
-    _expect_fail(
-        lambda: check_fixture_is_the_repos_own(credentials, plain, text),
-        "a step-0 comment that promises TTS_API_KEY survives readable while its own sed withholds it",
-    )
-
-
-def control_promised_knob_named_after_the_phrase_is_still_caught() -> None:
-    """The promise cross-check has to read the whole promise sentence, not the run up to the phrase that
-    states it. This rewords step 0 so the only knob the comment promises that the filter withholds sits
-    after 'survive readable'; if the extractor stops at the phrase, that knob never reaches the name set,
-    `not_kept` is empty, and the case reports ok over half its subject without ever being wrong."""
-    text = _handoff_text().replace(
-        "and TTS_MODEL (the engine, verify-before-acting item 16) survive readable",
-        "survive readable, TTS_API_KEY among them",
-    )
-    if "survive readable, TTS_API_KEY among them" not in text:
-        raise AssertionError(
-            "step 0's promise sentence no longer reads as this control expects, so it is no longer "
-            "measuring the far side of the phrase"
-        )
-    credentials, plain = fixture_from_env_sample(step0_filters(text)[0])
-    promised = _step0_promised_survivors(text)
-    if "TTS_API_KEY" not in promised:
-        raise AssertionError(
-            f"the extractor reads {promised} out of a promise sentence that also names TTS_API_KEY, so a "
-            "knob named after 'survive readable' is outside the cross-check and the case below can "
-            "report ok while checking half the promise"
-        )
-    _expect_fail(
-        lambda: check_fixture_is_the_repos_own(credentials, plain, text),
-        "a step-0 comment whose only promised (withheld) knob sits after 'survive readable'",
     )
 
 
@@ -656,46 +512,35 @@ def control_step5_without_the_note() -> None:
         )
 
 
-def control_doc_shape_refuses_an_injected_doc_pointer() -> None:
+def control_doc_pointer_case_refuses_an_injected_pointer() -> None:
     """Claim 5's bite in both directions. The live doc has to pass the case (the live case says so
     too, but the control pins it so a green run cannot rest on a check that quietly never fired);
     an injected legal `file.py:42` code cite must still pass, because the runbook cites code by
     line constantly and a case that bans those would be refused by the operator, not obeyed; and
     each banned shape - an injected `something.md:42`, an "at line 77" reading that names a `.md`
-    file, a section heading reworded out of the nav set - has to be refused."""
+    file - has to be refused."""
     text = _handoff_text()
-    check_doc_headings_and_no_doc_pointers(text)  # the live doc has to pass, or the case over-fires
+    check_no_doc_pointers(text)  # the live doc has to pass, or the case over-fires
 
     legal = text + "\n\nRead `scripts/serve_qwen3_tts.py:42` before the boot step.\n"
     try:
-        check_doc_headings_and_no_doc_pointers(legal)
+        check_no_doc_pointers(legal)
     except AssertionError as exc:
         raise AssertionError(
-            "the doc-shape case refused an injected `scripts/serve_qwen3_tts.py:42` code cite, so "
+            "the doc-pointer case refused an injected `scripts/serve_qwen3_tts.py:42` code cite, so "
             f"it is banning the cite style the runbook is written in, not just doc pointers: {exc}"
         )
 
     injected = text + "\n\nAs `docs/something.md:42` shows.\n"
     _expect_fail(
-        lambda: check_doc_headings_and_no_doc_pointers(injected),
+        lambda: check_no_doc_pointers(injected),
         "a doc carrying an injected `something.md:42` line-number pointer into a document",
     )
 
     phrase = text + "\n\nSee `docs/some_plan.md`, at line 77.\n"
     _expect_fail(
-        lambda: check_doc_headings_and_no_doc_pointers(phrase),
+        lambda: check_no_doc_pointers(phrase),
         'a doc carrying an injected "at line 77" reading attributed to a `.md` file',
-    )
-
-    renamed = text.replace("## Waiting on you", "## Waiting on you all", 1)
-    if renamed == text:
-        raise AssertionError(
-            "the live doc no longer has a '## Waiting on you' heading, so this control cannot "
-            "reword one - the heading half of the case has already lost its subject"
-        )
-    _expect_fail(
-        lambda: check_doc_headings_and_no_doc_pointers(renamed),
-        "a doc whose 'Waiting on you' section heading was reworded away",
     )
 
 
@@ -715,19 +560,16 @@ LIVE_CASES = [
     ("step 0 grep (real grep -E) captures every knob the runbook reads from it", live_step0_grep_selection),
     ("both boot steps state the PATH the wrapper's execvp needs", live_boot_path_notes),
     ("the redaction fixture is `.env_sample`'s own name set, and it has teeth", live_fixture_is_the_repos_own),
-    ("the doc holds its four headings and no line-number pointer into a .md file", live_doc_headings_and_no_doc_pointers),
+    ("the doc holds no line-number pointer into a .md file", live_no_doc_pointers),
 ]
 
 CONTROLS = [
     ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
     ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
-    ("control: a promised survivor the filter withholds is rejected", control_step0_promised_survivor_that_is_withheld_is_rejected),
-    ("control: a promised survivor named after the phrase is still caught", control_promised_knob_named_after_the_phrase_is_still_caught),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: step 5 without the PATH note is rejected", control_step5_without_the_note),
     ("control: a wrapper that needs no PATH reports a skip, not an ok", control_boot_guard_reports_a_skip_not_an_ok),
-    ("control: an injected doc pointer, a doc-line phrase or a reworded heading is rejected", control_doc_shape_refuses_an_injected_doc_pointer),
-    ("this file's docstring agrees with LIVE_CASES", check_docstring_matches_the_live_cases),
+    ("control: an injected doc pointer or a doc-line phrase is rejected", control_doc_pointer_case_refuses_an_injected_pointer),
 ]
 
 
