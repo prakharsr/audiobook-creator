@@ -1,11 +1,13 @@
 """
 Base-stage (voice-clone) concurrency A/B probe.
 
-Renders a fixed 8-line / 8-character set (real book lines from
-speaker_attributed_book.jsonl, first short occurrence of each speaker)
-from the CURRENT reference clips, at a caller-specified client-side
-concurrency, and writes one wav per line plus a manifest with F0
-medians.
+Renders a fixed 8-line / 8-character set from the CURRENT reference clips, at a
+caller-specified client-side concurrency, and writes one wav per line plus a manifest
+with F0 medians. The eight lines are held verbatim in PROBE_LINES: each entry is a real
+book line, copied out of speaker_attributed_book.jsonl at the first short occurrence of
+its speaker when the probe was written. The script reads no jsonl of its own - the only
+book-stage file it opens is reference_clips/mapping.json - so the lines do not move when
+the attribution stage is re-run.
 
 The call path mirrors the production audiobook multi-voice branch
 exactly (generate_audiobook.py -> generate_audio_qwen3tts_clone_with_retry
