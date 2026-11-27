@@ -81,9 +81,12 @@ Cases:
      `environments`, whatever the resolver adds). The job also has to name every tracked guard
      under `tests/` - a tracked `.py` there whose top-level statements hold a
      `__name__ == "__main__"` comparison: a module-level `if`, an `elif` arm of one, or such an
-     `if` inside a module-level `try:` or one of its `except` handlers, at any nesting of those
-     two. That driver is what makes the file runnable and is the only thing a workflow step could
-     point at, while a
+     `if` inside a module-level `try:` body or one of its `except` handlers, and the same for a
+     `try` nested in one of those. The walk stops there (measured 2026-11-27 against a copy of
+     `_driver_candidate_statements`): a driver wrapped in an `if` body, an `elif` body, a `with`
+     or a loop body classifies as a helper module and demands no step, so those placements are the
+     fail-open edge of this case, not covered ones. That driver is what makes the file runnable
+     and is the only thing a workflow step could point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
      is not demanded as a step. These are standalone scripts, a bare `pytest` collects zero cases
      from them, and nothing else invokes them, so a guard added without a step is verification
