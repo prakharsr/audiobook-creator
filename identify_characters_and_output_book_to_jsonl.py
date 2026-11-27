@@ -35,10 +35,14 @@ from utils.llm_settings import (
     CHARACTER_IDENTIFICATION_LLM_BASE_URL,
     CHARACTER_IDENTIFICATION_LLM_API_KEY,
     CHARACTER_IDENTIFICATION_LLM_MODEL_NAME,
-    LLM_TIMEOUT,
 )
 
-async_openai_client = AsyncOpenAI(base_url=CHARACTER_IDENTIFICATION_LLM_BASE_URL, api_key=CHARACTER_IDENTIFICATION_LLM_API_KEY, timeout=LLM_TIMEOUT)
+# No `timeout=` here on purpose: every request through this client carries its own
+# (utils/llm_utils.build_model_settings, whose value char_id_fingerprint hashes), and
+# a client-level timeout would be a second, import-time copy of LLM_TIMEOUT that
+# silently becomes the live timeout for any request added without model_settings.
+# tests/test_character_name_resolution.py case 25 holds this shape.
+async_openai_client = AsyncOpenAI(base_url=CHARACTER_IDENTIFICATION_LLM_BASE_URL, api_key=CHARACTER_IDENTIFICATION_LLM_API_KEY)
 model_name = CHARACTER_IDENTIFICATION_LLM_MODEL_NAME
 
 def extract_dialogues(text):

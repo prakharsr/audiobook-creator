@@ -38,12 +38,16 @@ Cases:
   21. (dropped: the voice-design `{age}` draw it pinned is gone - the seeded range
        and `resolve_age_placeholder` were removed with it. The number stays unused so
        the labels of the cases that survive keep matching this list.)
+  22. Merge-path gender score is seeded per (fingerprint, name)
   23. Consolidation prompt pins the entry fields; the fingerprint consumes the
        consolidation prompt version (a prompt change invalidates old checkpoints)
   24. The fingerprint hashes the whole model-settings dict, so a timeout move
        invalidates every existing character map (what the docstring states)
+  25. The character-ID entry point's client carries no timeout of its own, so the
+       request-level value the fingerprint hashes is the only one in effect
 """
 
+import ast
 import os
 import sys
 import asyncio
@@ -661,6 +665,76 @@ def case24_fingerprint_invalidates_on_a_timeout_move():
         "the setting would be an unexplained invalidation, not the re-extraction the docstring promises")
 
 
+CHAR_ID_ENTRY_POINT = os.path.join(REPO_ROOT, "identify_characters_and_output_book_to_jsonl.py")
+
+
+def _client_constructions_and_llm_names(path):
+    """The `AsyncOpenAI(...)` calls in `path` and the names it imports from
+    `utils.llm_settings`, read from its source (the entry point is a script that
+    connects on import, so the shape is checked as text, not by running it).
+
+    The filename is handed to `ast.parse` so that a source that stops parsing
+    names the file it failed in rather than raising a bare syntax error."""
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=path)
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "AsyncOpenAI")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "AsyncOpenAI")
+        )
+    ]
+    imported = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and (node.module or "").endswith("llm_settings")
+        for alias in node.names
+    }
+    return calls, imported
+
+
+def case25_character_id_client_carries_no_timeout_of_its_own():
+    """Case 25: `identify_characters_and_output_book_to_jsonl.py`'s
+    module-level `AsyncOpenAI(...)` carries no `timeout=`, and the file binds no
+    `LLM_TIMEOUT` of its own, so the timeout every character-ID request runs with
+    is the one `build_model_settings` puts in `model_settings` - the same value
+    `char_id_fingerprint` hashes (case 24) and the one the operator sets through
+    `.env`.
+
+    A client-level timeout is a second value for that one knob, and the two
+    differ in *when* they are read: `utils.llm_utils` deliberately reads
+    `LLM_TIMEOUT` through the module (its comment states why), while an
+    import-time copy in a caller freezes the value at import. Today the copy is
+    inert because every request through this client passes `model_settings`,
+    whose request-level timeout wins - so the case holds the shape that keeps it
+    inert: the day a call is added without `model_settings`, the live timeout is
+    the client's, and it is a number no fingerprint ever hashed and no run's
+    provenance can name.
+
+    Both halves are needed. Deleting only the `timeout=` keyword leaves a bound
+    `LLM_TIMEOUT` that a later edit can re-attach anywhere in the file; deleting
+    only the import leaves a client that reads its timeout from an argument
+    passed in, which is the same second binding one line away."""
+    calls, imported = _client_constructions_and_llm_names(CHAR_ID_ENTRY_POINT)
+    assert calls, (
+        f"[case25] {os.path.basename(CHAR_ID_ENTRY_POINT)} builds no AsyncOpenAI client, so this case "
+        "is reporting ok on nothing - re-point it at wherever that client is constructed now")
+    for call in calls:
+        kwargs = {kw.arg for kw in call.keywords if kw.arg}
+        assert "timeout" not in kwargs, (
+            f"[case25] line {call.lineno}: the character-ID client carries timeout={sorted(kwargs)} "
+            "of its own, which is a second binding of LLM_TIMEOUT read at import time beside the "
+            "request-level one the fingerprint hashes - and the one that becomes live for any request "
+            "added without model_settings")
+    assert "LLM_TIMEOUT" not in imported, (
+        "[case25] the character-ID entry point imports LLM_TIMEOUT from utils.llm_settings, an "
+        "import-time copy of a knob whose single declaration is read through the module elsewhere: "
+        "it can only be used to attach a second timeout to a request or to a client")
+
+
 CASES = [
     ("1 INSERT single candidate -> LLM corrects", case1_insert_single_candidate_llm_corrects),
     ("2 two candidates, disambiguation matches", case2_two_candidates_stub_matches),
@@ -685,6 +759,7 @@ CASES = [
     ("22 merge-path gender score seeded per (fingerprint, name)", case22_merge_path_gender_score_seeded),
     ("23 consolidation prompt pins entry + version in fingerprint", case23_consolidation_prompt_pins_entry_and_version),
     ("24 fingerprint invalidates when LLM_TIMEOUT moves", case24_fingerprint_invalidates_on_a_timeout_move),
+    ("25 character-ID client carries no timeout of its own", case25_character_id_client_carries_no_timeout_of_its_own),
 ]
 
 
