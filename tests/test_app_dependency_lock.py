@@ -889,6 +889,27 @@ def case_manifest_pins_match_the_lock() -> None:
         raise AssertionError(
             f"the manifest-versus-lock comparison is not comparing versions: {synthetic}"
         )
+    # The other half of the same comparison, which no live data can exercise: every name in the
+    # manifest, the lock and the export is already in PEP 503's canonical form, so deleting the
+    # folding from either reader - `_bare_name` on the manifest side, the key fold on the lock side -
+    # left all eight cases green (measured 2026-11-27) while a hand-written `pdfminer.six` pin would
+    # then read as a distribution uv.lock has never heard of. Each row runs the live readers and the
+    # live comparison, and differs from its partner only in punctuation or case, so the reddening
+    # depends on the fold and not on the fixture's spelling.
+    for manifest_req, lock_name in (("pdfminer.six==20251230", "pdfminer-six"),
+                                    ("pdfminer-six==20251230", "PDFminer.Six")):
+        spelled = _manifest_lock_mismatches(
+            {_bare_name(manifest_req): _declared_pin(manifest_req)},
+            {_normalized(lock_name): "20251230"})
+        split = [p for p in spelled if "holds no such package" in p]
+        if split:
+            raise AssertionError(
+                f"a manifest declaring `{manifest_req}` against a lock naming `{lock_name}` reads as "
+                f"two distributions ({split}): pip, the resolver and uv's own output call them one. "
+                f"Both sides of this comparison are supposed to fold case and runs of `-`, `_` and "
+                f"`.` before looking anything up, and only this control can tell that the fold is "
+                f"still there - the live files never will, because every name in them is already "
+                f"canonical")
     lock = _lock_versions()
     if not lock:
         raise AssertionError("uv.lock resolved no packages, so the manifest has nothing to be checked against")
@@ -926,9 +947,13 @@ def case_textract_overrides_are_still_declared() -> None:
             f"runs of `-`, `_` and `.` to a single `-`; a comparison that leaves a dot alone calls "
             f"the same package two names, so a hand-written `pdfminer.six` override would be "
             f"reported as missing and its deletion as unrecorded")
-    recorded = {_normalized(str(name)) for name in TEXTRACT_OVERRIDES}
+    # `_bare_name` rather than `_normalized` here: these are requirement strings, and the manifest's
+    # own overrides are read through `_bare_name` above, so one reader decides both sides. Routing
+    # this half through a second fold call left a comparison site whose fold no control could redden
+    # - `case_manifest_pins_match_the_lock` now pins the fold both sites use.
+    recorded = {_bare_name(str(name)) for name in TEXTRACT_OVERRIDES}
     missing = [name for name in TEXTRACT_OVERRIDES
-               if _normalized(str(name)) not in overrides]
+               if _bare_name(str(name)) not in overrides]
     if missing:
         raise AssertionError(
             f"the textract pin conflicts are no longer overridden for {missing}: the "
