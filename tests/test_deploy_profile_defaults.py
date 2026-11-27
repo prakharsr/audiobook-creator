@@ -262,8 +262,10 @@ def case_piecewise_profile_isolates_one_variable() -> None:
             raise AssertionError(
                 f"{probe.name} is a single-variable probe - it should move {variable} and inherit "
                 f"everything else from {base_path.name} - but it also differs at: {undeclared}. If "
-                f"one of those is {CODEC_STREAMING}: nothing at 0.29, at the 0.32.0 pair installed "
-                f"here or at 0.34.0 reads that key out of deploy config, so no run changes when the "
+                f"one of those is {CODEC_STREAMING}: nothing at 0.29, at 0.32.0 or at 0.34.0 reads "
+                f"that key out of deploy config - a three-version reading dated 2026-11-27 in the "
+                f"'What is left' list of docs/prerelease_productionize_implementation_handoff.md, "
+                f"which holds the greps it came from - so no run changes when the "
                 f"line goes, but the profile stops being a one-variable comparison and the shape "
                 f"the 2026-09-22 probes were recorded with disappears. Either restore the line or "
                 f"rewrite the profile's header to say what it now isolates.")
