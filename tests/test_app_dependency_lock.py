@@ -213,12 +213,25 @@ def _pin_map(text: str) -> dict[str, str]:
     return pins
 
 
+# The spaces around a marker's comparison operators, compiled once for the fold below. PEP 508 puts
+# no requirement on them, so `sys_platform=="linux"` and `sys_platform == "linux"` are one marker, and
+# a fold that normalizes one spelling and not the other reads the tight one as unmarked. The word
+# operators (`in`, `not in`) are deliberately left alone: uv's export writes none of them, and both
+# sides of every comparison go through this same fold, so leaving them spaced on both sides still
+# compares. Longest alternatives first, or `<` would eat `<=`.
+_MARKER_OPERATOR_SPACING_RE = re.compile(r"\s*(<=|>=|==|!=|~=|<|>)\s*")
+
+
 def _marker_text(marker: str) -> str:
     """A marker expression in the form it is compared in: single quotes folded to double, runs of
-    whitespace collapsed. A manifest may declare `sys_platform == "linux"` while uv's export writes
-    `sys_platform == 'linux'`, and a raw substring test cannot see that they name the same platform
-    - it reads every pin line as unmarked and reddens the file at once."""
-    return " ".join(marker.replace("'", '"').split())
+    whitespace collapsed, and the spaces around comparison operators removed. A manifest may declare
+    `sys_platform == "linux"` while uv's export writes `sys_platform == 'linux'`, and a raw substring
+    test cannot see that they name the same platform - it reads every pin line as unmarked and
+    reddens the file at once. PEP 508 also puts no requirement on the spaces around the operator, so
+    `sys_platform=="linux"` is the same marker again; folding quotes but leaving operator spacing
+    alone would redden that one for the same reason, and the file it reddens is correct."""
+    return _MARKER_OPERATOR_SPACING_RE.sub(
+        r"\1", " ".join(marker.replace("'", '"').split()))
 
 
 def _requirements_entries() -> dict[str, str]:
@@ -242,7 +255,16 @@ def _requirements_marker_census(text: str, declared: list[str],
     them; demanding that every line carry every platform reddens the whole file the day someone adds
     the second environment, on an export that is correct. Quote spellings are folded, and a declared
     platform that appears on no line at all is reported separately - that is the export having
-    dropped the platform's pins, which is a different failure and wants a different sentence.
+    dropped the platform's pins, which is a different failure and wants a different sentence. The rule
+    is about *naming* on purpose: a line scoped narrower than declared (`... and os_name == "posix"`)
+    and one widened by an `or` to a platform nobody declared both count as scoped, because the failure
+    being counted is an export that stopped writing platform markers at all, not a resolver that
+    scoped one line differently. `control_scope` below pins that boundary so moving it takes a
+    decision. A parsed comparison was weighed against this fold and rejected: `packaging.markers`
+    needs an environment to evaluate in (which for this job means the runner's floating interpreter,
+    or a hardcoded one nothing observes), and "the marker evaluates true" would newly accept a line
+    scoped to no platform at all - `python_version >= "3.10"` - which is the very failure being
+    counted here.
     """
     wanted = [(str(marker), _marker_text(marker)) for marker in declared]
     pins = 0
@@ -403,6 +425,36 @@ def case_lock_and_install_file_agree() -> None:
             f"expected (1, [], []). uv writes `sys_platform == 'linux'`; a manifest is free to write "
             f"`sys_platform == \"linux\"`, and if the two do not compare, every pin line reads as "
             f"unmarked purely because of a quote character")
+    # The same platform with the operators written tight, which PEP 508 allows and the manifest is
+    # free to prefer: without the operator-spacing half of the fold this reads as one platform named
+    # by nobody, and the live check below reddens 197 correct lines over a formatting choice.
+    control_spacing = _requirements_marker_census(
+        'a-pkg==1.0 ; sys_platform == "linux"\n', ['sys_platform=="linux"'])
+    if control_spacing != (1, [], []):
+        raise AssertionError(
+            f"the marker census cannot see a platform declared with tight operators: "
+            f"{control_spacing}, expected (1, [], []). `sys_platform==\"linux\"` is the same marker "
+            f"as `sys_platform == \"linux\"`; if the fold leaves operator spacing alone, the file it "
+            f"reddens is a correct one and the red lands on whoever regenerated the export")
+    # The boundary the census does not police, pinned so that changing it is a decision: a line
+    # scoped narrower than declared, and one widened by an `or` to a platform nobody declared, both
+    # name a declared platform and both pass. The second line writes its operators tight as well, so
+    # it pins the fold too - the old fold reported that exact line as unscoped, which is the one
+    # direction in which this change widens what the census accepts. Tightening the comparison to
+    # whole-marker equality - the obvious-looking fix, and the one that would police scope - reddens
+    # this control rather than passing unnoticed, because neither line's marker equals the declared
+    # one.
+    control_scope = _requirements_marker_census(
+        'a-pkg==1.0 ; sys_platform == "linux" and os_name == "posix"\n'
+        'b-pkg==2.0 ; os_name == "plan9" or sys_platform=="linux"\n',
+        ["sys_platform == 'linux'"])
+    if control_scope != (2, [], []):
+        raise AssertionError(
+            f"the marker census stopped accepting a line that names a declared platform without "
+            f"scoping to it exactly: {control_scope}, expected (2, [], []). It certifies that the "
+            f"export still *names* the platforms [tool.uv].environments declares, not that every "
+            f"line is scoped to one of them and only one; scope equivalence was never the check, and "
+            f"if it becomes one, say what a narrower `and` and a widened `or` should each do")
     # A declared platform that no line mentions is the export having dropped that platform's pins -
     # a different failure from a line losing its marker, and it has to be named separately.
     control_absent = _requirements_marker_census(
