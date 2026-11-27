@@ -155,8 +155,13 @@ PREVIOUS_PLAIN_NAMES = [
 
 # Every knob the runbook says it reads out of env_snapshot.txt: the engine path (TTS_MODEL), the
 # profile, the two memory fractions, the two stage-0/1 concurrency caps, the reference-clip and
-# render batch caps, and both server URLs. Case 2 now cross-checks these names against
-# .env_sample, because they are fed to grep as their own stdin and a stale name matches itself.
+# render batch caps, both server URLs, and the six whose live values `char_id_fingerprint` hashes
+# (utils/character_extraction_llm.py builds them into its payload, and NO_THINK_MODE rides in
+# through model_settings - utils/llm_utils.py). The last six are here because the fingerprint is
+# the only thing that invalidates a stale character map, and no session can open .env: a value the
+# snapshot does not carry is a value no later session can explain a mismatch with. Case 2 now
+# cross-checks these names against .env_sample, because they are fed to grep as their own stdin and
+# a stale name matches itself.
 KNOBS_THE_RUN_READS = [
     "TTS_MODEL",
     "QWEN3_TTS_DEPLOY_PROFILE",
@@ -168,6 +173,12 @@ KNOBS_THE_RUN_READS = [
     "QWEN3_TTS_CLONE_BASE_URL",
     "QWEN3_TTS_REF_CLIP_CONCURRENCY",
     "TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE",
+    "MAX_BATCH_TOKENS",
+    "MAX_CONTEXT_TOKENS_PER_DIRECTION",
+    "MAX_CONTEXT_LINES",
+    "NAME_MAX_EDIT_DISTANCE",
+    "NAME_ABBREVIATION_MIN_TOKEN_LENGTH",
+    "NO_THINK_MODE",
 ]
 
 # The filter as step 0 carried it before the 2026-11-09 fix: a credential word ANYWHERE in the
@@ -426,7 +437,7 @@ def check_fixture_is_the_repos_own(credential_names, plain_names, text: str | No
             f"grep: invented={invented}, missing credentials={missing_credentials}, missing "
             f"knobs={missing_knobs}, not credential-shaped={misclassified}. A hand-written list drifts "
             "from the file it claims to test, which is how two invented names hid a real credential "
-            "(VOICE_DESIGN_LLM_API_KEY) that the prefix list does capture."
+            "(VOICE_DESIGN_LLM_API_KEY) that step 0's own filter does capture."
         )
     if not credential_names or not plain_names:
         raise AssertionError(
@@ -452,9 +463,10 @@ def check_step0_grep_selects_knobs(grep_pattern: str) -> None:
     missed = [name for name in KNOBS_THE_RUN_READS if name not in kept]
     if missed:
         raise AssertionError(
-            f"step 0's grep prefix list does not capture {missed}, and the runbook reads those "
-            "values off env_snapshot.txt (the engine path, the profile, the KV/memory knobs and "
-            "the render's concurrency): a run would report them as absent from .env."
+            f"step 0's grep does not select {missed}, and the runbook reads those values off "
+            "env_snapshot.txt (the engine path, the profile, the KV/memory knobs, the render's "
+            "concurrency, and the six whose values char_id_fingerprint hashes): no session can open "
+            ".env, so an unselected name is recorded nowhere and a run reads it as absent."
         )
     # The stdin above is the list itself, so grep cannot tell whether these names exist: only
     # .env_sample can. Without this half, an invented or renamed knob passes while a real knob
@@ -645,8 +657,9 @@ def control_narrower_grep_loses_knobs() -> None:
 
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
 SNAPSHOT_STEP_SED = "s/=.*/=<value withheld>/"
-# The second pipeline the within-fence control appends: two names `.env_sample` really defines, one
-# of them outside step 0's prefix list, so the answer can be told apart from step 0's filter.
+# The second pipeline the within-fence control appends: two names `.env_sample` really defines, held
+# to by a pattern step 0's filter does not produce (step 0 selects every defined name, this one two),
+# so the answer can be told apart from step 0's filter.
 WITHIN_FENCE_DECOY_GREP = "^(CHARACTER_IDENTIFICATION_LLM_BASE_URL|MAX_CONTEXT_LINES)="
 # The filter the cross-block control appends as the runbook's next snapshot step.
 CROSS_BLOCK_DECOY_GREP = "^(QWEN3_TTS_VOICE_DESIGN_API_KEY|TTS_API_KEY)$"
