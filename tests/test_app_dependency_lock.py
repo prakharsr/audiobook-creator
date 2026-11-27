@@ -96,12 +96,16 @@ Cases:
      `if` inside a module-level `try:` body, one of its `except` handlers, or a `try` nested in one
      of those. The walk stops there (measured 2026-11-27 against a copy of
      `_driver_candidate_statements`): a driver wrapped in an `if` body, an `elif` body, a `with`, a
-     loop or `match` body, or in a `try:`'s `else:` or `finally:` arm, classifies as a helper
+     `for` or `match` body, or in a `try:`'s `else:` or `finally:` arm, classifies as a helper
      module and demands no step, so those placements are the
-     fail-open edge of this case, not covered ones — and since 2026-11-28 each of those six shapes is
-     written out as a file in case 8's shape fixture, which holds both that the walk misses them and
-     that the miss is silent (the same one-step job reports the seen file unrun and the missed file
-     nowhere). Widening the walk is a contract decision, and that fixture is where it reddens first.
+     fail-open edge of this case, not covered ones — and since 2026-11-28 each of those seven shapes is
+     written out as a file in case 8's shape fixture, which holds that the walk declines a driver the
+     file really does hold: an `ast.walk` of the whole tree, which asks which drivers exist rather
+     than which placements the walk opens, finds each one, while the walk sees none of them. What the
+     miss costs is stated from the demand side
+     beside it (the same one-step job reports a seen driver unrun and demands nothing for the missed
+     one; that half cannot redden on any mutation the first does not already catch, and is not claimed
+     to). Widening the walk is a contract decision, and that fixture is where it reddens first.
      That driver is what makes the file runnable
      and is the only thing a workflow step could point at, while a
      shared helper module runs no cases of its own (the discriminator, not the extension) and so
@@ -1753,12 +1757,13 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         # The narrowness of the walk, pinned from the helper side. `_driver_candidate_statements`
         # opens the module body, an `If`'s `orelse` (the `elif` arms) and a module-level `Try`'s body
         # and handler bodies, and deliberately stops there - so a driver written under `try`/`else`,
-        # `try`/`finally`, `with`, `for`, `match`, or a plain nested `if` classifies as a helper.
-        # That direction is fail-OPEN: the file loses its step and the job still reports green, which
-        # is why the six shapes are held here rather than left to the function's comment. Widening the
-        # walk is a contract decision, not a bug fix, and a widening that is not decided reddens this
-        # assertion and names the shape it moved (measured 2026-11-28: none of these placements had
-        # any fixture, so the whole contract was the comment's promise).
+        # `try`/`finally`, `with`, `for`, `match`, inside an `elif`'s body, or inside a plain nested
+        # `if` classifies as a helper. That direction is fail-OPEN: the file loses its step and the
+        # job still reports green, which is why these seven shapes are held here rather than left to
+        # the function's comment. Widening the walk is a contract decision, not a bug fix, and a
+        # widening that is not decided reddens this fixture and names the shape it moved (measured
+        # 2026-11-28: none of these placements had any fixture, so the whole contract was the
+        # comment's promise).
         fail_open_placements = {
             "tests/test_try_else_driver.py": (
                 "try:\n    main()\nexcept Exception:\n    pass\nelse:\n"
@@ -1773,45 +1778,76 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 'for case in CASES:\n    if __name__ == "__main__":\n        main()\n'),
             "tests/test_match_driver.py": (
                 'match mode:\n    case "run":\n        if __name__ == "__main__":\n            main()\n'),
+            "tests/test_elif_body_driver.py": (
+                'if mode == "a":\n    pass\nelif mode == "b":\n'
+                '    if __name__ == "__main__":\n        main()\n'),
             "tests/test_nested_if_driver.py": (
                 'if os.environ.get("RUN_GUARDS"):\n'
                 '    if __name__ == "__main__":\n        main()\n'),
         }
+        if not fail_open_placements:
+            # Both loops below pass on an empty dict, so an emptied fixture would die later as
+            # "could not be parsed / No such file" on the fixture that reads `missed_guard` - the
+            # misleading-diagnosis shape this file elsewhere refuses.
+            raise AssertionError(
+                "fail_open_placements is empty, which makes this whole fixture green without "
+                "comparing anything: it holds the placements the driver walk declines, and it has to "
+                "be emptied deliberately (with this guard removed) rather than by dropping entries")
         for fail_path, fail_source in fail_open_placements.items():
             (shape_root / fail_path).write_text(fail_source, encoding="utf-8")
+        # The first half: each source must really hold a runnable driver. Without it the comparison
+        # below only records that the walk saw nothing, and a source whose driver had been deleted -
+        # or which stopped parsing - saw nothing too, so the fixture would keep reporting a held
+        # contract while it pinned an empty file. This route reuses only the driver marker
+        # (`_has_dunder_main_driver`) and searches every statement `ast.walk` reaches, so it asks
+        # which drivers exist and not which placements the walk opens. Measured 2026-11-28: with only
+        # the demand-side comparison below, deleting one fixture's driver left the file green, which
+        # is the vacuity this half closes.
+        driverless = [fail_path for fail_path, fail_source in fail_open_placements.items()
+                      if not any(_has_dunder_main_driver(node)
+                                 for node in ast.walk(ast.parse(fail_source)))]
+        if driverless:
+            raise AssertionError(
+                f"the fail-open fixture {driverless} holds no `if` whose test compares `__name__` to "
+                f"\"__main__\" at any depth, so the walk's answer of `[]` for it pins a missing driver "
+                "rather than a placement the walk declines. Write the driver back - the placements are "
+                "the point of the fixture, and a file with no driver is a helper module by definition")
         unseen = [fail_path for fail_path in fail_open_placements
                   if _tracked_guard_paths([fail_path], shape_root)]
         if unseen:
             raise AssertionError(
-                f"the driver walk now sees a `__name__ == \"__main__\"` driver in {unseen}, which its "
-                "own docstring says it does not open (`try`/`else`, `try`/`finally`, `with`, `for`, "
-                "`match`, a nested `if`). Widening the walk decides which files count as guards and so "
-                "which ones the job must run - a contract change, and this fixture is where it has to "
-                "be made: if the widening is intended, update this list to name the shapes the walk "
-                "now opens and keep the ones it still misses")
-        # The consequence the classification has, held separately so a reader sees what is at stake:
-        # a file the walk calls a helper is a file the case demands no step for, so a guard written in
-        # one of those placements runs nowhere and the job passes. Without this second fixture the
-        # assertion above would pin a list and not the silent loss behind it. Both directions were
-        # measured on 2026-11-28: widening the walk to every statement body reddens the list naming
-        # five of the six shapes, and widening it to `match`-case bodies alone reddens it naming the
-        # sixth - the generic widening misses a `match` because a `case` clause is not an `ast.stmt`,
-        # which is why the `match` fixture is held even though the broad mutation did not trip it.
+                f"the driver walk now sees a `__name__ == \"__main__\"` driver in {unseen}, placements "
+                "its own docstring says it does not open. Widening the walk decides which files count "
+                "as guards and so which ones the job must run - a contract change, and this fixture is "
+                "where it has to be made: if the widening is intended, drop the shapes it now opens "
+                "from `fail_open_placements` above and keep the ones it still misses")
+        # The consequence the classification has, stated from the demand side: a file the walk
+        # declines is a file the case demands no step for, so a guard written in one of those
+        # placements runs nowhere and the job passes. Measured 2026-11-28, this half detects nothing
+        # the comparison above does not already catch - the walk answers `[]`, and
+        # `_unwired_guards([])` is `[]` for any implementation - so it is kept as the consequence, not
+        # claimed as a detector, and the seen driver is the contrast that makes the statement mean
+        # something: the same one-step job does report a file the walk classifies as a guard. Both
+        # widenings were measured the same day: widening the walk to every statement body reddens the
+        # check above naming six of the seven shapes, and widening it to `match`-case bodies alone
+        # reddens it naming the seventh - a generic widening misses a `match` because a `case` clause
+        # is not an `ast.stmt`, which is why the `match` fixture is held even though the broad
+        # mutation did not trip it.
         missed_guard = "tests/test_try_finally_driver.py"
         one_step_job = _workflow_run_commands(
             "jobs:\n  g:\n    steps:\n      - name: other guards\n        run: |\n"
             "          .venv/bin/python tests/test_something_else.py\n")
-        missed_report = _unwired_guards(_tracked_guard_paths([missed_guard], shape_root), one_step_job)
+        demanded = _tracked_guard_paths([missed_guard], shape_root)
         seen_report = _unwired_guards(_tracked_guard_paths(["tests/test_driver.py"], shape_root),
                                       one_step_job)
-        if missed_report or seen_report != ["tests/test_driver.py"]:
+        if demanded or seen_report != ["tests/test_driver.py"]:
             raise AssertionError(
-                f"a job with one guard step answered {missed_report!r} for the walk-missed "
-                f"{missed_guard} (expected nothing - the file demands no step, which is the silent "
-                f"half of the shapes above) and {seen_report!r} for tests/test_driver.py (expected "
-                "that file to be reported unrun, which is the only reason the comparison says "
-                "anything). A fixture that compares nothing reports ok, and this one exists to show "
-                "the difference the walk makes, not to restate it")
+                f"the case answered {demanded} as the guards needing a step for {missed_guard}, whose "
+                "driver the walk declines (expected nothing - that is the silent half), and "
+                f"{seen_report!r} as the unrun guards for the equivalent module-level driver (expected "
+                "that file, which is the only reason the pair says anything). A missed driver that "
+                "demanded a step, or a seen driver that did not, means the classification no longer "
+                "decides what the job runs")
         # The other branch the classifier promises - a tracked `.py` it cannot read fails loudly
         # rather than being skipped. A macOS `._*.py` sidecar committed by accident is the realistic
         # case: it is a binary resource fork, so parsing it raises, and the file is `.py`-named and
