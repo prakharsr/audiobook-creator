@@ -923,6 +923,39 @@ def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
                 "tells anyone to write")
 
 
+def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
+    """`_split_command_list` splits on `&&`, `||` and `;` only when they sit outside quotes, because a
+    `sed -E` program or an ERE can hold all three - and a program with two statements separated by
+    `;` is the ordinary shape of one.
+
+    That promise had no fixture: deleting the ten lines that track quotes left all five claims and
+    every other control green (measured 2026-11-28), while the module docstring, `_shell_commands`
+    and this splitter's own comment all still promised quote-awareness. The mis-read it would have
+    allowed is fail-open, not loud: split at a `;` inside the `sed` program, the grep and the
+    snapshot target land in different segments, neither segment carries the three literals
+    `snapshot_filter_commands` looks for, and the step disappears from `snapshot_filters` - so
+    `check_every_snapshot_filter_is_checked` simply checks one filter fewer and prints ok.
+
+    The control therefore asserts the read pair, not the absence of an exception: a reader that lost
+    quote-awareness answers with the live runbook's filters only, and that is a different list."""
+    text = _handoff_text()
+    live = snapshot_filters(text)
+    sed_program = (r"s/^(([A-Za-z0-9_]+_)?(KEY|TOKEN|SECRET|PASSWORD))=.*/\1=<value withheld>/; "
+                   r"s/[[:space:]]+$//")
+    line = (f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{sed_program}' "
+            f"| tee ~/tts_bump_logs/{SNAPSHOT_TARGET}")
+    doctored = text + "\n```bash\n" + line + "\n```\n\n"
+    expected = [(SAME_LINE_SNAPSHOT_GREP, sed_program)]
+    seen = snapshot_filters(doctored)
+    if seen != live + expected:
+        raise AssertionError(
+            f"a snapshot step whose `sed -E` program holds a `;` answers {seen}, expected "
+            f"{live + expected}: the splitter cut the command inside the quotes, so the step is not "
+            "read as a filter at all and the guard checks one snapshot step fewer than the runbook "
+            "ships")
+    check_every_snapshot_filter_is_checked(doctored)
+
+
 def control_snapshot_filters_never_pair_two_commands() -> None:
     """A returned (grep, sed) pair has to come from one command the operator can paste.
 
@@ -1094,6 +1127,8 @@ CONTROLS = [
      control_extraction_survives_a_reworded_comment_line),
     ("control: two pipelines on one line are read as two commands",
      control_snapshot_pipelines_on_one_line_are_read_apart),
+    ("control: a `;` inside a quoted sed program does not split the command",
+     control_a_joiner_inside_a_quoted_program_does_not_split),
     ("control: a snapshot filter naming no defined name is rejected",
      control_snapshot_filter_naming_no_defined_name_is_rejected),
     ("control: a credential-only snapshot step is accepted",
