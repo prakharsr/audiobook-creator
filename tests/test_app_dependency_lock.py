@@ -1909,9 +1909,11 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             if _tracked_guard_paths([buried_path], shape_root):
                 raise AssertionError(
                     f"the classifier calls {buried_path} a guard although its only `__main__` test "
-                    "sits inside a body, so the job would demand a step for a file whose driver runs "
-                    "only if something calls the function - or, for a class body, never under the "
-                    "condition a step could name")
+                    "sits inside a body, so the job would demand a step for a driver no step can "
+                    "name. The exclusion is about naming, not about running: a marker in a `def` "
+                    "fires only if something calls the function, while one in a `class` body does "
+                    "fire when the file is run (the body executes during module execution, where "
+                    "`__name__` is the module's) and stays silent when it is imported")
         # The consequence the classification has, stated from the demand side: a file the walk
         # declines is a file the case demands no step for, so a guard written in one of those
         # placements runs nowhere and the job passes. Measured 2026-11-28 the two clauses are not
