@@ -917,6 +917,11 @@ def control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak() -> None:
     fixture states why the message alone could not pin that."""
     grep_pattern, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(grep_pattern)
+    if not credentials:
+        raise AssertionError(
+            "this control needs a credential name whose line a filter can drop and the live grep "
+            "selected none: with no credential line there is no value for a dead filter to withhold, "
+            "so no arm here can say what reached the log dir")
     # Derived from the fixture's own names, so no second copy of the block's credential rule is here:
     # the arm deletes exactly the names claim 1 expects to see withheld.
     drops_credential_lines = live_sed + ";/^(" + "|".join(credentials) + ")=/d"
@@ -978,6 +983,11 @@ def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> 
     inside the claim."""
     live_grep, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(live_grep)
+    if not credentials:
+        raise AssertionError(
+            "this control needs a credential name to probe the marker with and the live grep selected "
+            "none: with no credential line the block writes nothing to the snapshot, so there is no "
+            "marker to read and no value to call withheld or copied")
     marker = step0_withheld_placeholder(live_grep, live_sed, credentials[0])
     if marker != "<value withheld>":
         raise AssertionError(
