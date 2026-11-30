@@ -859,9 +859,10 @@ def defined_names(count: int, *, credentials: bool) -> list[str]:
 # to by a pattern step 0's filter does not produce (step 0 selects every defined name, this one two),
 # so the answer can be told apart from step 0's filter.
 WITHIN_FENCE_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=False)) + ")="
-# The filter the cross-block control appends as the runbook's next snapshot step. The trailing `$` is
-# the runbook's own narrow-step spelling, not a name claim: anchored after the name it matches no
-# `NAME=value` line, and that control reads only how the halves pair up.
+# The filter the cross-block control appends as the runbook's next snapshot step. The trailing `$` is a
+# device of this fixture, not a spelling the runbook ships (the block carries one snapshot filter,
+# `^[A-Z0-9_]+=`, with no `$`): anchored after the name it matches no `NAME=value` line, which is what
+# makes the decoy select nothing, and that control reads only how the halves pair up — no name claim.
 CROSS_BLOCK_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")$"
 # The two pipelines the one-line control puts on a single physical line: the first greps `.env` and
 # writes nothing (so it is no filter), the second is the snapshot step. Both names are real.
