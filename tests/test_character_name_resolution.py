@@ -749,28 +749,43 @@ def _timeout_bindings(call):
     """Every timeout a call attaches to itself, as `(kind, source)` pairs.
 
     `kind` is "timeout" for a value the reader saw - `timeout=<expr>`, or a `**` splat of a dict
-    literal carrying that key - and "unproven" for a `**` splat it cannot read.
+    literal carrying that key - "absent" for a `**` splat of a dict literal it could read and that
+    holds no such key, and "unproven" for a `**` splat it cannot read.
 
     The splat half is not decoration. Measured 2026-12-01, `AsyncOpenAI(**{"timeout": 900})` went
     green through a reader that looked only at `kw.arg`, because a splat's `arg` is None: the case
     answered "no timeout of its own" about a client that carries one. A splat of something the reader
     cannot resolve is "unproven" rather than absent, so an unreadable client reddens instead of
-    voting ok."""
+    voting ok.
+
+    Absence is its own kind because the same evasion arrived from the other side on the request half:
+    a readable `**{...}` with no `timeout` key was also called "unproven", and half 2 accepted
+    anything unproven, so `create(**{"model": "m"})` - provably naming no timeout - measured green
+    against a case that states every raw request names one (2026-12-01). The two halves then read
+    the same kind in opposite directions, which is what they mean: for a client, absence IS the
+    property, so "absent" passes and only "timeout" or "unproven" redden it; for a request, the
+    property is that a timeout is named, so "absent" reddens and "unproven" reddens too - a keyword
+    set this case cannot read is not proof that a timeout is in it."""
     found = []
     for kw in call.keywords:
         if kw.arg == "timeout":
             found.append(("timeout", f"timeout={ast.unparse(kw.value)}"))
         elif kw.arg is None:
-            keys = {}
-            if isinstance(kw.value, ast.Dict):
-                keys = {
-                    ast.unparse(k).strip("'\""): ast.unparse(v)
-                    for k, v in zip(kw.value.keys, kw.value.values) if k is not None
-                }
+            # A dict literal is readable only if none of its keys is a `**` unpacking: `{**cfg,
+            # "model": "m"}` may hold a `timeout` inside `cfg`, so the reader cannot call it absent
+            # and says "unproven" - the same verdict a splat of a bare name gets.
+            readable = isinstance(kw.value, ast.Dict) and all(k is not None for k in kw.value.keys)
+            if not readable:
+                found.append(("unproven", f"**{ast.unparse(kw.value)}"))
+                continue
+            keys = {
+                ast.unparse(k).strip("'\""): ast.unparse(v)
+                for k, v in zip(kw.value.keys, kw.value.values)
+            }
             if "timeout" in keys:
                 found.append(("timeout", f"**{{'timeout': {keys['timeout']}}}"))
             else:
-                found.append(("unproven", f"**{ast.unparse(kw.value)}"))
+                found.append(("absent", f"**{ast.unparse(kw.value)}"))
     return found
 
 
@@ -856,7 +871,9 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
         "shipped spelling, and a case that compared nothing must not report ok")
 
     for rel, call, imported in clients:
-        bound = [src for _, src in _timeout_bindings(call)]
+        # "absent" is not a bound here: for a client the property is that it carries no timeout, so a
+        # readable dict literal without the key is the property holding, not a gap in the reading.
+        bound = [src for kind, src in _timeout_bindings(call) if kind != "absent"]
         assert not bound, (
             f"[case26] {rel} line {call.lineno}: an LLM client carries a timeout of its own, or one "
             f"this case cannot read ({', '.join(bound)}) - a second value for the knob whose single "
@@ -869,13 +886,15 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
             "request or on the client")
 
     for rel, node in requests:
-        named = [src for kind, src in _timeout_bindings(node) if kind == "timeout"]
-        unproven = [src for kind, src in _timeout_bindings(node) if kind == "unproven"]
-        assert named or unproven, (
-            f"[case26] {rel} line {node.lineno}: a raw chat-completion request names no timeout, so "
-            "with no client-level default (half 1 forbids one) it runs at the openai SDK's own 600 s "
-            "read default - below the LLM_TIMEOUT the operator set, unhashed by the fingerprint, and "
-            "unnamed in provenance")
+        bindings = _timeout_bindings(node)
+        named = [src for kind, src in bindings if kind == "timeout"]
+        assert named, (
+            f"[case26] {rel} line {node.lineno}: a raw chat-completion request names no timeout "
+            f"({', '.join(src for _, src in bindings) or 'no keyword arguments at all'}), so with no "
+            "client-level default (half 1 forbids one) it runs at the openai SDK's own 600 s read "
+            "default - below the LLM_TIMEOUT the operator set, unhashed by the fingerprint, and "
+            "unnamed in provenance. A `**` splat this case cannot read counts as no timeout: an "
+            "unreadable keyword set is not proof that a timeout is in it")
 
     for rel in sorted(provider_files & agent_files):
         path = os.path.join(REPO_ROOT, rel)
