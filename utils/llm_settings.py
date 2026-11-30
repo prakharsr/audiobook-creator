@@ -39,9 +39,12 @@ Not moved here (intentionally left at their call sites):
 One exception to that last item, recorded rather than left implicit:
   - GUARD_SUBPROCESS_TIMEOUT, the bound on the guard suites' own subprocess
     calls. It is a dev-tool knob, not an LLM or TTS knob, and it lives here
-    because two guard files read it: left at their call sites it would be two
-    literals, which is the absence (one call bounded at 300 s, one at 120 s,
-    one unbounded) that the bound closed on 2026-12-01. centralize-tunables-
+    because three guard files read it (`tests/test_app_dependency_lock.py`,
+    `tests/test_handoff_runbook_claims.py` and, since it bounds that file's
+    `git ls-files` listing, `tests/test_character_name_resolution.py`): left
+    at their call sites it would be a literal per call, which is the absence
+    (one call bounded at 300 s, one at 120 s, one unbounded) that the bound
+    closed on 2026-12-01. centralize-tunables-
     in-settings wants one home for a knob that has more than one consumer,
     and this is the project's settings module.
 """
