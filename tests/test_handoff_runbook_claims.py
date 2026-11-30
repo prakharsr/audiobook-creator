@@ -825,17 +825,43 @@ def control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak() -> None:
     credential values" - the one conclusion those outputs rule out. Every arm checks the message, not
     only the failure: a red run has to name the side that moved (the broken stage, or the names that
     never arrived) rather than send the operator to widen the credential rule - one of the two step-0
-    decisions still with the maintainer - over lines that reached the log dir nowhere at all."""
+    decisions still with the maintainer - over lines that reached the log dir nowhere at all. Every arm
+    checks which layer refuses the filter as well as what the message says, and the comment below the
+    fixture states why the message alone could not pin that."""
     grep_pattern, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(grep_pattern)
     # Derived from the fixture's own names, so no second copy of the block's credential rule is here:
     # the arm deletes exactly the names claim 1 expects to see withheld.
     drops_credential_lines = live_sed + ";/^(" + "|".join(credentials) + ")=/d"
-    for label, program, must_name in (
-        ("a sed program that does not compile", UNCOMPILABLE_SED_PROGRAM, "sed"),
-        ("a sed program that keeps no line", KEEPS_NOTHING_SED_PROGRAM, "empty snapshot"),
-        ("a sed program that drops the credential lines", drops_credential_lines, credentials[0]),
+    stdin = step0_fixture_stdin(credentials, plain)
+    for label, program, must_name, stage_must_refuse in (
+        ("a sed program that does not compile", UNCOMPILABLE_SED_PROGRAM, "sed", True),
+        ("a sed program that keeps no line", KEEPS_NOTHING_SED_PROGRAM, "empty snapshot", False),
+        ("a sed program that drops the credential lines", drops_credential_lines,
+         credentials[0], False),
     ):
+        # The refusal must come from the stage reader, not from the withholding verdict: that is what
+        # names which half of the pipeline moved, and no message check pins it. Measured 2026-11-30,
+        # deleting the sed-status branch left this control at 16/16 - the "no `NAME=value` line"
+        # message reprs the sed program, so it always contains the "must name sed" string the arm
+        # asked for. Arm 1 therefore demands that `_run_step0_pipeline` refuse the program itself;
+        # arms 2 and 3 demand the opposite of the same helper, which is what stops arm 1 passing on
+        # a helper that refuses everything.
+        refused = None
+        kept = None
+        try:
+            kept = _run_step0_pipeline(grep_pattern, program, stdin)
+        except AssertionError as exc:
+            refused = str(exc)
+        if stage_must_refuse and refused is None:
+            raise AssertionError(
+                f"{label} was accepted by the pipeline reader (it returned {kept!r}), so a stage's "
+                "nonzero exit no longer reaches the report and the run can only say that nothing "
+                "survived - which names neither stage")
+        if not stage_must_refuse and refused is not None:
+            raise AssertionError(
+                f"{label} was refused by the pipeline reader ({refused}), but a program that "
+                "compiles and exits 0 reports a filter outcome, not a broken stage")
         try:
             check_step0_redaction(grep_pattern, program, credentials, plain)
         except AssertionError as exc:
