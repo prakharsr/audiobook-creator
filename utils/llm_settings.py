@@ -104,7 +104,11 @@ TTS_TIMEOUT = int(os.environ.get("TTS_TIMEOUT", "600"))
 # import settings, not just the guards; 0 or a negative number is a bound that fires at once rather
 # than "no bound", and a fired bound names both readings (a wedge, or this knob below what the call
 # needs) because a healthy `git` and a healthy `uv` trip it at 0. Importing this module also runs
-# `load_dotenv()` above, so a guard that reads this knob reads the untracked `.env` too.
+# `load_dotenv()` above, so a guard that reads this knob reads the untracked `.env` too. That union
+# still reaches this value: `tests/test_app_dependency_lock.py` now denies the `UV_*` namespace to its
+# `uv export` child (measured 2026-12-01: `UV_PROJECT` there otherwise sends uv to another directory's
+# lock, which fails the guard for a reason that is not in the repo), and filtering a child process says
+# nothing about what this module itself imports from the environment.
 GUARD_SUBPROCESS_TIMEOUT = int(os.environ.get("GUARD_SUBPROCESS_TIMEOUT", "300"))
 
 
