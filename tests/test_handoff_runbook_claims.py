@@ -1192,21 +1192,45 @@ def defined_names(count: int, *, credentials: bool) -> list[str]:
     return names[:count]
 
 
-# The second pipeline the within-fence control appends: two names `.env_sample` really defines, held
-# to by a pattern step 0's filter does not produce (step 0 selects every defined name, this one two),
-# so the answer can be told apart from step 0's filter.
-WITHIN_FENCE_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=False)) + ")="
-# The filter the cross-block control appends as the runbook's next snapshot step. The trailing `$` is a
-# device of this fixture, not a spelling the runbook ships (the block carries one snapshot filter,
-# `^[A-Z0-9_]+=`, with no `$`): anchored after the name it matches no `NAME=value` line, which is what
-# makes the decoy select nothing, and that control reads only how the halves pair up — no name claim.
-CROSS_BLOCK_DECOY_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")$"
-# The two pipelines the one-line control puts on a single physical line: the first greps `.env` and
-# writes nothing (so it is no filter), the second is the snapshot step. Both names are real.
-SAME_LINE_NOISE_GREP = "^(" + defined_names(1, credentials=False)[0] + ")="
-SAME_LINE_SNAPSHOT_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")="
-# The step the pass-control appends: credentials only, the shape of "prove no key reached the log".
-CREDENTIAL_ONLY_GREP = "^(" + "|".join(defined_names(2, credentials=True)) + ")="
+# The greps the fixture controls append as synthetic snapshot steps, each built from names
+# `.env_sample` really defines. Each is a function the control that uses it calls, not a constant
+# computed at import: the name lists come from the sample, and the five constants made a sample that
+# had lost its credential-shaped names an import traceback — no `ok`, no `FAIL`, no printed tally,
+# only `this file needs 2 credential name(s) …` — although this file's whole report is one line per
+# case plus a tally, and the guard workflow's step-coverage reader wants that tally (measured
+# 2026-11-30). The fail-closed floor inside `defined_names` is the right choice and stays; only the
+# place it fires moved, so a starved sample now reddens the cases that need the names and still
+# answers about everything else.
+
+
+def within_fence_decoy_grep() -> str:
+    """The second pipeline the within-fence control appends: two names `.env_sample` really defines,
+    held to by a pattern step 0's filter does not produce (step 0 selects every defined name, this one
+    two), so the answer can be told apart from step 0's filter."""
+    return "^(" + "|".join(defined_names(2, credentials=False)) + ")="
+
+
+def cross_block_decoy_grep() -> str:
+    """The filter the cross-block control appends as the runbook's next snapshot step. The trailing `$`
+    is a device of this fixture, not a spelling the runbook ships (the block carries one snapshot
+    filter, `^[A-Z0-9_]+=`, with no `$`): anchored after the name it matches no `NAME=value` line,
+    which is what makes the decoy select nothing, and that control reads only how the halves pair up —
+    no name claim."""
+    return "^(" + "|".join(defined_names(2, credentials=True)) + ")$"
+
+
+def credential_pair_grep() -> str:
+    """A grep selecting exactly two credential names `.env_sample` defines. Two controls inject a step
+    keyed on it — the credential-only step (the shape of "prove no key reached the log") and the
+    one-line and quoted-joiner fixtures' snapshot pipeline — and both want the same class of step, so
+    one derivation rather than two spellings of it."""
+    return "^(" + "|".join(defined_names(2, credentials=True)) + ")="
+
+
+def same_line_noise_grep() -> str:
+    """The first of the two pipelines the one-line control puts on a single physical line: it greps
+    `.env` and writes nothing, so it is no filter. The name it carries is real."""
+    return "^(" + defined_names(1, credentials=False)[0] + ")="
 
 
 def _snapshot_step_lines(grep_pattern: str) -> str:
@@ -1254,7 +1278,8 @@ def control_step0_filters_cannot_pair_two_blocks() -> None:
             "as step 0's, so the doctored document no longer tests the pairing it names")
     kept = [line for line in step0.splitlines() if line not in pipeline]
     broken = "\n".join(kept).rstrip() + "\n"
-    decoy = _snapshot_step_fence(CROSS_BLOCK_DECOY_GREP)
+    decoy_grep = cross_block_decoy_grep()
+    decoy = _snapshot_step_fence(decoy_grep)
     fence_at = text.index(step0) + len(step0)
     tail = text[fence_at:]                      # starts with the block's closing fence
     if not tail.startswith("```"):
@@ -1266,7 +1291,7 @@ def control_step0_filters_cannot_pair_two_blocks() -> None:
     # commands that carry a grep, a sed and the target, and `_filters_of` takes both halves out of
     # the one string it was handed, so "the pair is inside one such command" is true by construction
     # and could never report a cross-block pairing (measured 2026-11-27).
-    expected = [(CROSS_BLOCK_DECOY_GREP, SNAPSHOT_STEP_SED)]
+    expected = [(decoy_grep, SNAPSHOT_STEP_SED)]
     seen = snapshot_filters(doctored)
     if seen != expected:
         raise AssertionError(
@@ -1332,8 +1357,9 @@ def control_credential_only_snapshot_step_is_accepted() -> None:
     narrowing (a new spelling the three literals miss) this control exists to catch."""
     text = _handoff_text()
     live = snapshot_filters(text)
-    doctored = text + _snapshot_step_fence(CREDENTIAL_ONLY_GREP)
-    expected = (CREDENTIAL_ONLY_GREP, SNAPSHOT_STEP_SED)
+    only_grep = credential_pair_grep()
+    doctored = text + _snapshot_step_fence(only_grep)
+    expected = (only_grep, SNAPSHOT_STEP_SED)
     seen = snapshot_filters(doctored)
     if seen != live + [expected]:
         raise AssertionError(
@@ -1359,10 +1385,11 @@ def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
     `_shell_commands` and this splitter's own comment all still promised three)."""
     text = _handoff_text()
     live = snapshot_filters(text)
-    expected = [(SAME_LINE_SNAPSHOT_GREP, SNAPSHOT_STEP_SED)]
+    noise_grep, snapshot_grep = same_line_noise_grep(), credential_pair_grep()
+    expected = [(snapshot_grep, SNAPSHOT_STEP_SED)]
     for joiner in ("&&", "||", ";"):
-        line = (f"grep -E '{SAME_LINE_NOISE_GREP}' .env {joiner} "
-                f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{SNAPSHOT_STEP_SED}' "
+        line = (f"grep -E '{noise_grep}' .env {joiner} "
+                f"grep -E '{snapshot_grep}' .env | sed -E '{SNAPSHOT_STEP_SED}' "
                 f"| tee ~/tts_bump_logs/{SNAPSHOT_TARGET}")
         doctored = text + "\n```bash\n" + line + "\n```\n\n"
         seen = snapshot_filters(doctored)
@@ -1590,10 +1617,11 @@ def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
     live = snapshot_filters(text)
     sed_program = (r"s/^(([A-Za-z0-9_]+_)?(KEY|TOKEN|SECRET|PASSWORD))=.*/\1=<value withheld>/; "
                    r"s/[[:space:]]+$//")
-    line = (f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{sed_program}' "
+    snapshot_grep = credential_pair_grep()
+    line = (f"grep -E '{snapshot_grep}' .env | sed -E '{sed_program}' "
             f"| tee ~/tts_bump_logs/{SNAPSHOT_TARGET}")
     doctored = text + "\n```bash\n" + line + "\n```\n\n"
-    expected = [(SAME_LINE_SNAPSHOT_GREP, sed_program)]
+    expected = [(snapshot_grep, sed_program)]
     seen = snapshot_filters(doctored)
     if seen != live + expected:
         raise AssertionError(
@@ -1608,7 +1636,7 @@ def control_a_joiner_inside_a_quoted_program_does_not_split() -> None:
     # program depends on it. Read as one command it is a filter; a splitter blind to double quotes
     # ends the command at the `;` inside those quotes, the segment that holds the `tee` target stops
     # carrying the grep or the sed, and the step disappears from the checked set.
-    dq_line = (f"grep -E '{SAME_LINE_SNAPSHOT_GREP}' .env | sed -E '{sed_program}' "
+    dq_line = (f"grep -E '{snapshot_grep}' .env | sed -E '{sed_program}' "
                f'| xargs -I{{}} bash -c "cp {{}} /tmp/x; tee ~/tts_bump_logs/{SNAPSHOT_TARGET}"')
     dq_doctored = text + "\n```bash\n" + dq_line + "\n```\n\n"
     dq_seen = snapshot_filters(dq_doctored)
@@ -1640,12 +1668,13 @@ def control_snapshot_filters_never_pair_two_commands() -> None:
             "this control expects exactly one `sed -E` line in the live snapshot fence (the one it "
             f"removes) and found {len(sed_lines)}, so it can no longer build the doctored document "
             "and must be re-pointed rather than left measuring nothing")
-    decoy_lines = _snapshot_step_lines(WITHIN_FENCE_DECOY_GREP)
+    decoy_grep = within_fence_decoy_grep()
+    decoy_lines = _snapshot_step_lines(decoy_grep)
     doctored_block = "\n".join(
         line for line in block.splitlines() if "| sed -E" not in line).rstrip()
     doctored_block = doctored_block + "\n" + decoy_lines
     doctored = text.replace(block, doctored_block, 1)
-    expected = [(WITHIN_FENCE_DECOY_GREP, SNAPSHOT_STEP_SED)]
+    expected = [(decoy_grep, SNAPSHOT_STEP_SED)]
     seen = snapshot_filters(doctored)
     if seen != expected:
         raise AssertionError(
