@@ -817,6 +817,47 @@ def _tracked_pipeline_sources():
                   if p and not p.startswith("tests" + os.sep))
 
 
+def _timeout_reads_a_settings_knob(call):
+    """Whether every timeout a call names reads a value the central settings module declares.
+
+    Returns `(ok, offenders)`, where `offenders` names the timeout expressions that are not such a
+    read. Case 26's request half asks only that a timeout be *named*, and a name is not a value:
+    `create(timeout=60)` clears that half while cutting the call off well below the 1800 s
+    `LLM_TIMEOUT` hands out by default, which is the very failure that half exists to prevent - the
+    same truncation, arrived at through a literal instead of through the SDK's own default.
+    `centralize-tunables-in-settings` and `agent-parameters` both put a role's timeout in settings,
+    so this is where the value has to come from.
+
+    The settings module's own namespace is the check, not its spelling: an attribute read of a name
+    `utils.llm_settings` declares passes whatever the caller aliases the module to, and a future
+    per-role knob passes the day settings declares it, so this is not a ban on `LLM_TIMEOUT` by
+    name. The value has to be a number, which is what excludes a settings entry that happens to be
+    a module, a function or a string - and a boolean, which is never a timeout.
+    """
+    offenders = []
+    for kw in call.keywords:
+        value = None
+        if kw.arg == "timeout":
+            value = kw.value
+        elif kw.arg is None and isinstance(kw.value, ast.Dict) and all(
+                k is not None for k in kw.value.keys):
+            for key, val in zip(kw.value.keys, kw.value.values):
+                if ast.unparse(key).strip("'\"") == "timeout":
+                    value = val
+        if value is None:
+            continue
+        is_knob = (
+            isinstance(value, ast.Attribute)
+            and isinstance(value.value, ast.Name)
+            and hasattr(llm_settings, value.attr)
+            and isinstance(getattr(llm_settings, value.attr, None), (int, float))
+            and not isinstance(getattr(llm_settings, value.attr, None), bool)
+        )
+        if not is_knob:
+            offenders.append(ast.unparse(value))
+    return not offenders, offenders
+
+
 def _tts_endpoint_names():
     """The settings module's audio-engine endpoint variable names.
 
@@ -860,9 +901,12 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
 
       1. No LLM client construction carries a timeout of its own (case 25's shape, read splat-aware),
          and the file building it binds no `LLM_TIMEOUT` name of its own.
-      2. Every raw `chat.completions.create` in a shipped source names a timeout. Without this half
-         the first is a trap: removing a client-level default would move any unmarked request from
-         `LLM_TIMEOUT` onto the openai SDK's own 600 s read default, below what the operator set.
+      2. Every raw `chat.completions.create` in a shipped source names a timeout, and the value it
+         names is a knob `utils.llm_settings` declares (`_timeout_reads_a_settings_knob`). Without
+         this half the first is a trap: removing a client-level default would move any unmarked
+         request from `LLM_TIMEOUT` onto the openai SDK's own 600 s read default, below what the
+         operator set. Naming a timeout is not the same as naming the operator's: a literal clears
+         the first sentence and reproduces that cutoff at whatever number the call happens to carry.
       3. Every `Agent` construction in a tracked source carries `model_settings=`, because that keyword
          is where an agent run's request-level timeout comes from - `build_model_settings` puts it
          there, read through the module and hashed by `char_id_fingerprint`. The scope is every
@@ -965,6 +1009,13 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
             "default - below the LLM_TIMEOUT the operator set, unhashed by the fingerprint, and "
             "unnamed in provenance. A `**` splat this case cannot read counts as no timeout: an "
             "unreadable keyword set is not proof that a timeout is in it")
+        reads_knob, offenders = _timeout_reads_a_settings_knob(node)
+        assert reads_knob, (
+            f"[case26] {rel} line {node.lineno}: a raw chat-completion request names a timeout of "
+            f"{', '.join(offenders)} instead of a knob utils.llm_settings declares, so the value the "
+            "operator sets through `.env` is not the value the call runs with - and a smaller one "
+            "cuts the request off mid-call exactly as the SDK's own 600 s default would, neither "
+            "value named in provenance")
 
     assert not bare_agents, (
         f"[case26] {', '.join(bare_agents)}: an `Agent` built with no `model_settings=` carries no "
@@ -982,18 +1033,45 @@ def case27_the_two_readers_behind_cases_25_and_26_keep_their_verdicts():
     """Case 27: controls for the readers cases 25 and 26 judge with, so that a green case 25 or 26
     still means the reader distinguishes what it was written to distinguish.
 
-    Case 26's three fixes were each proved by a hand-run mutation and none of them is pinned. An
-    edit that folds "absent" back into "unproven", or that calls a literal holding a `**` unpacking
-    readable, or that takes an import's local spelling for the name the module binds, reddens
-    nothing by itself - it silently changes what cases 25 and 26 answer about the shipped files, and
-    a case that compares the wrong thing reports ok. These fixtures are the shapes themselves,
-    parsed here rather than read out of a shipped file, so the verdict is what is asserted and not
-    whichever file happens to be in the tree today."""
+    Case 26's fixes were each proved by a hand-run mutation and none of them is pinned. An edit
+    that folds "absent" back into "unproven", or that calls a literal holding a `**` unpacking
+    readable, or that takes an import's local spelling for the name the module binds, or that stops
+    asking what a named timeout's value actually is, reddens nothing by itself - it silently changes
+    what cases 25 and 26 answer about the shipped files, and a case that compares the wrong thing
+    reports ok. These fixtures are the shapes themselves, parsed here rather than read out of a
+    shipped file, so the verdict is what is asserted and not whichever file happens to be in the
+    tree today. The settings-knob fixtures read the live module rather than a list this file keeps,
+    which also makes them a floor: if `LLM_TIMEOUT` stopped being a number `utils.llm_settings`
+    declares, the fixture reddens here instead of case 26 quietly accepting every spelling."""
 
     def kinds(src):
         """The verdicts the timeout reader reaches for a call spelled `src`."""
         call = ast.parse(f"client({src})").body[0].value
         return [kind for kind, _ in _timeout_bindings(call)]
+
+    def knob_ok(src):
+        """Whether the timeout reader accepts a call spelled `src` as reading a settings knob."""
+        call = ast.parse(f"client({src})").body[0].value
+        return _timeout_reads_a_settings_knob(call)[0]
+
+    for src, expected, why in [
+        ("timeout=llm_settings.LLM_TIMEOUT", True,
+         "the shipped spelling: a request's timeout read from the module that declares it"),
+        ("timeout=60", False,
+         "a literal names a timeout without naming the operator's - it clears case 26's request "
+         "half and reproduces the same mid-call cutoff the half exists to prevent"),
+        ("timeout=my_timeout", False,
+         "a bare local is not a read of settings, whatever it was assigned from"),
+        ("timeout=settings.LLM_TIMEOUT", True,
+         "the caller's spelling of the module is not the question - the knob it reads is"),
+        ('**{"timeout": llm_settings.TTS_TIMEOUT}', True,
+         "a settings read arriving through a readable dict splat is still a settings read"),
+        ('**{"timeout": 900}', False,
+         "a literal hiding inside a readable dict splat is still a literal"),
+    ]:
+        got = knob_ok(src)
+        assert got == expected, (
+            f"[case27] client({src}): expected a settings-knob read = {expected}, got {got} - {why}")
 
     def imported_names(src):
         """The settings names the reader reports for a file whose source is `src`."""
