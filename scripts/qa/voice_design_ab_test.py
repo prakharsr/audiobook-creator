@@ -101,7 +101,6 @@ from utils.llm_settings import (
     VOICE_DESIGN_LLM_BASE_URL,
     VOICE_DESIGN_LLM_API_KEY,
     VOICE_DESIGN_LLM_MODEL_NAME,
-    LLM_TIMEOUT,
 )
 from utils.audio_quality_analysis import validate_wav_audio, wav_duration_seconds
 from utils.prompts import VOICE_DESIGN_PROMPT_VERSION
@@ -252,7 +251,11 @@ async def generate_new_instructions(char_names: list, out_path: str) -> dict:
         sys.exit(f"Error: not found in {CHARACTER_MAP_PATH}: {missing}")
 
     model_name = VOICE_DESIGN_LLM_MODEL_NAME
-    client = AsyncOpenAI(base_url=VOICE_DESIGN_LLM_BASE_URL, api_key=VOICE_DESIGN_LLM_API_KEY, timeout=LLM_TIMEOUT)
+    # No client-level timeout - the same import-time copy of LLM_TIMEOUT the shipped voice-design
+    # entry point no longer carries: every request here names its own (the health check through
+    # `check_if_llm_is_up`, the agent run through `build_model_settings`). Held by
+    # tests/test_character_name_resolution.py case 26, which reads every tracked source.
+    client = AsyncOpenAI(base_url=VOICE_DESIGN_LLM_BASE_URL, api_key=VOICE_DESIGN_LLM_API_KEY)
     try:
         is_up, message = await check_if_llm_is_up(client, model_name)
         if not is_up:

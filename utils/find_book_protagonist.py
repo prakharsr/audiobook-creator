@@ -23,7 +23,10 @@ import traceback
 from openai import AsyncOpenAI
 
 from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
-from utils.llm_settings import LLM_TIMEOUT
+# `LLM_TIMEOUT` is read through the settings module, not imported by name: this file is handed the
+# client rather than building one, so its request is the only timeout in its path and must resolve
+# the single live declaration. tests/test_character_name_resolution.py case 26 holds both halves.
+from utils import llm_settings
 from utils.prompts import PROTAGONIST_SYSTEM_PROMPT, render_protagonist_user
 
 async def find_book_protagonist_using_search_engine_and_llm(book_title, async_openai_client: AsyncOpenAI, model_name, search_method='google'):
@@ -242,7 +245,7 @@ async def find_book_protagonist_using_search_engine_and_llm(book_title, async_op
                 ],
                 temperature=sampling["temperature"],
                 top_p=sampling["top_p"],
-                timeout=LLM_TIMEOUT,
+                timeout=llm_settings.LLM_TIMEOUT,
                 extra_body=extra_body,
             )
 

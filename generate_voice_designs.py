@@ -29,10 +29,14 @@ from utils.llm_settings import (
     VOICE_DESIGN_LLM_BASE_URL,
     VOICE_DESIGN_LLM_API_KEY,
     VOICE_DESIGN_LLM_MODEL_NAME,
-    LLM_TIMEOUT,
 )
 
-async_openai_client = AsyncOpenAI(base_url=VOICE_DESIGN_LLM_BASE_URL, api_key=VOICE_DESIGN_LLM_API_KEY, timeout=LLM_TIMEOUT)
+# No client-level timeout: it would be a second, import-time copy of LLM_TIMEOUT, live only for a
+# request that carries neither. Both requests through this client name their own - the agent run
+# through `build_model_settings`'s `model_settings` in utils/voice_design_generation.py, the health
+# check through `check_if_llm_is_up` - each read through the settings module, so one declaration
+# decides. tests/test_character_name_resolution.py case 26 holds this shape for every shipped client.
+async_openai_client = AsyncOpenAI(base_url=VOICE_DESIGN_LLM_BASE_URL, api_key=VOICE_DESIGN_LLM_API_KEY)
 model_name = VOICE_DESIGN_LLM_MODEL_NAME
 
 

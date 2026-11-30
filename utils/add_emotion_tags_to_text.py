@@ -33,10 +33,18 @@ from utils.llm_settings import (
     EMOTION_TAG_ADDITION_LLM_MAX_PARALLEL_REQUESTS_BATCH_SIZE,
     MAX_INPUT_TOKENS,
     EMOTION_CONTEXT_WINDOW_SIZE,
-    LLM_TIMEOUT,
 )
+# `LLM_TIMEOUT` is read through the settings module, not imported by name: the client below carries
+# no timeout of its own, so this file's one request is the declaration's only consumer and must
+# resolve the single live value rather than a copy frozen at this module's import.
+from utils import llm_settings
 
 _TOKENIZER = None
+
+# No client-level timeout: it would be a second copy of LLM_TIMEOUT, live only for a request that
+# carries neither, and this file's request already names one below. Held by
+# tests/test_character_name_resolution.py case 26.
+openai_llm_client = AsyncOpenAI(base_url=EMOTION_TAG_ADDITION_LLM_BASE_URL, api_key=EMOTION_TAG_ADDITION_LLM_API_KEY)
 
 def get_tokenizer():
     """
@@ -69,7 +77,6 @@ def count_tokens(text: str) -> int:
     except Exception:
         return 0
 
-openai_llm_client = AsyncOpenAI(base_url=EMOTION_TAG_ADDITION_LLM_BASE_URL, api_key=EMOTION_TAG_ADDITION_LLM_API_KEY, timeout=LLM_TIMEOUT)
 model_name = EMOTION_TAG_ADDITION_LLM_MODEL_NAME
 
 def join_lines_to_paragraphs(text):
@@ -553,7 +560,7 @@ async def enhance_text_with_emotions(text_segment, semaphore=None):
             ],
             temperature=sampling["temperature"],
             top_p=sampling["top_p"],
-            timeout=LLM_TIMEOUT,
+            timeout=llm_settings.LLM_TIMEOUT,
             extra_body=extra_body,
         )
         enhanced_text = response.choices[0].message.content.strip()

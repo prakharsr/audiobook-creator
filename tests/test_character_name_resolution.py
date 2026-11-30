@@ -49,6 +49,8 @@ Cases:
 
 import ast
 import os
+import shutil
+import subprocess
 import sys
 import asyncio
 
@@ -727,18 +729,168 @@ def case25_character_id_client_carries_no_timeout_of_its_own():
         f"[case25] {os.path.basename(CHAR_ID_ENTRY_POINT)} builds no AsyncOpenAI client, so this case "
         "is reporting ok on nothing - re-point it at wherever that client is constructed now")
     for call in calls:
-        timeouts = [ast.unparse(kw.value) for kw in call.keywords if kw.arg == "timeout"]
-        assert not timeouts, (
-            f"[case25] line {call.lineno}: the character-ID client carries a timeout of its own "
-            f"(timeout={', '.join(timeouts)}), a second value for the one knob whose declaration is "
-            "utils.llm_settings.LLM_TIMEOUT and is read at import time here, beside the request-level "
-            "one the fingerprint hashes - and the one that becomes live for any request carrying "
-            "neither. `AsyncOpenAI` takes timeout as a keyword-only argument, so watching the "
-            "keywords is enough to catch it")
+        timeouts = [src for name, src in _timeout_bindings(call) if name == "timeout"]
+        unproven = [src for name, src in _timeout_bindings(call) if name == "unproven"]
+        assert not timeouts and not unproven, (
+            f"[case25] line {call.lineno}: the character-ID client carries a timeout of its own or one "
+            f"this case cannot read (timeout={', '.join(timeouts + unproven)}), a second value for the "
+            "one knob whose single declaration is utils.llm_settings.LLM_TIMEOUT, beside the "
+            "request-level one the fingerprint hashes - and the one that becomes live for any request "
+            "carrying neither. `AsyncOpenAI` takes `timeout` as a keyword, so the read covers a plain "
+            "`timeout=` and a `**` splat of a dict carrying that key; a splat of anything else fails "
+            "closed here, because a client this case cannot read is not a client proven timeout-free")
     assert "LLM_TIMEOUT" not in imported, (
         "[case25] the character-ID entry point imports LLM_TIMEOUT from utils.llm_settings, an "
         "import-time copy of a knob whose single declaration is read through the module elsewhere: "
         "it can only be used to attach a second timeout to a request or to a client")
+
+
+def _timeout_bindings(call):
+    """Every timeout a call attaches to itself, as `(kind, source)` pairs.
+
+    `kind` is "timeout" for a value the reader saw - `timeout=<expr>`, or a `**` splat of a dict
+    literal carrying that key - and "unproven" for a `**` splat it cannot read.
+
+    The splat half is not decoration. Measured 2026-12-01, `AsyncOpenAI(**{"timeout": 900})` went
+    green through a reader that looked only at `kw.arg`, because a splat's `arg` is None: the case
+    answered "no timeout of its own" about a client that carries one. A splat of something the reader
+    cannot resolve is "unproven" rather than absent, so an unreadable client reddens instead of
+    voting ok."""
+    found = []
+    for kw in call.keywords:
+        if kw.arg == "timeout":
+            found.append(("timeout", f"timeout={ast.unparse(kw.value)}"))
+        elif kw.arg is None:
+            keys = {}
+            if isinstance(kw.value, ast.Dict):
+                keys = {
+                    ast.unparse(k).strip("'\""): ast.unparse(v)
+                    for k, v in zip(kw.value.keys, kw.value.values) if k is not None
+                }
+            if "timeout" in keys:
+                found.append(("timeout", f"**{{'timeout': {keys['timeout']}}}"))
+            else:
+                found.append(("unproven", f"**{ast.unparse(kw.value)}"))
+    return found
+
+
+def _tracked_pipeline_sources():
+    """Every tracked `.py` outside `tests/` - the shipped set this case speaks for. `git ls-files`
+    answers it without a hand-kept exclusion list (`scratch/`'s mutants, `.venv/` and the untracked
+    documents are not tracked, so they are already out); `tests/` is tracked but is the guard suite
+    itself, whose clients are stubs, so the one exclusion is by directory and is stated here rather
+    than tuned file by file."""
+    git = shutil.which("git")
+    assert git, (
+        "[case26] git is not on PATH, so the shipped source set cannot be listed and this case would "
+        "report ok about nothing")
+    proc = subprocess.run(
+        [git, "ls-files", "-z", "--", "*.py"], cwd=REPO_ROOT, capture_output=True, text=True,
+        timeout=llm_settings.GUARD_SUBPROCESS_TIMEOUT)
+    assert proc.returncode == 0, (
+        f"[case26] `git ls-files '*.py'` failed ({proc.returncode}): {proc.stderr.strip()[:200]}")
+    return sorted(p for p in proc.stdout.split("\0")
+                  if p and not p.startswith("tests" + os.sep))
+
+
+def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_one():
+    """Case 26: case 25's property across the whole class of shipped LLM clients, not the one entry
+    point that was booked. Deferred item (d) closed
+    `identify_characters_and_output_book_to_jsonl.py` and recorded that the same import-time shape
+    still sat in `generate_voice_designs.py`, `scripts/qa/voice_design_ab_test.py`,
+    `utils/add_emotion_tags_to_text.py` and `utils/find_book_protagonist.py`; a case that reads every
+    tracked source cannot go stale file by file that way again.
+
+    Three halves, all needed together:
+
+      1. No LLM client construction carries a timeout of its own (case 25's shape, read splat-aware),
+         and the file building it binds no `LLM_TIMEOUT` name of its own.
+      2. Every raw `chat.completions.create` in a shipped source names a timeout. Without this half
+         the first is a trap: removing a client-level default would move any unmarked request from
+         `LLM_TIMEOUT` onto the openai SDK's own 600 s read default, below what the operator set.
+      3. Every file that hands the client to pydantic-ai's `OpenAIProvider` builds every `Agent` with
+         `model_settings=`, because that keyword is where an agent run's request-level timeout comes
+         from - `build_model_settings` puts it there, read through the module and hashed by
+         `char_id_fingerprint`.
+
+    A client is in class by the `base_url` it is built with: a name containing `_LLM_BASE_URL` is in,
+    anything else is out (today one client built on `TTS_BASE_URL`, whose knob is `TTS_TIMEOUT` and
+    which the fingerprint never reads), and a construction with no readable `base_url` counts as in
+    rather than skipped. Reading every tracked source is what covers a fifth entry point the day it
+    lands, and it is also why the non-empty floor below is load-bearing: a reader that stopped
+    matching the shipped spelling would otherwise answer about an empty set."""
+    clients, requests, provider_files, agent_files = [], [], set(), set()
+    sources = _tracked_pipeline_sources()
+    for rel in sources:
+        path = os.path.join(REPO_ROOT, rel)
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+        except SyntaxError as exc:
+            raise AssertionError(
+                f"[case26] {rel} does not parse, so its clients and requests cannot be read: {exc}")
+        clients_here = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            name = getattr(fn, "id", None) or getattr(fn, "attr", None)
+            if name == "AsyncOpenAI":
+                base = next((ast.unparse(kw.value) for kw in node.keywords if kw.arg == "base_url"), "")
+                if not base or "_LLM_BASE_URL" in base:
+                    clients_here.append((rel, node))
+            elif name == "create" and isinstance(fn, ast.Attribute) and ast.unparse(fn).endswith(
+                    "chat.completions.create"):
+                requests.append((rel, node))
+            elif name == "OpenAIProvider":
+                provider_files.add(rel)
+            elif name == "Agent":
+                agent_files.add(rel)
+        if clients_here:
+            imported = _client_constructions_and_llm_names(path)[1]
+            clients.extend((rel, node, imported) for rel, node in clients_here)
+
+    assert clients and requests and provider_files and agent_files, (
+        f"[case26] read {len(clients)} LLM client(s), {len(requests)} raw completion request(s), "
+        f"{len(provider_files)} OpenAIProvider file(s) and {len(agent_files)} Agent file(s) out of "
+        f"{len(sources)} tracked sources: an empty group means the reader stopped matching the "
+        "shipped spelling, and a case that compared nothing must not report ok")
+
+    for rel, call, imported in clients:
+        bound = [src for _, src in _timeout_bindings(call)]
+        assert not bound, (
+            f"[case26] {rel} line {call.lineno}: an LLM client carries a timeout of its own, or one "
+            f"this case cannot read ({', '.join(bound)}) - a second value for the knob whose single "
+            "declaration is utils.llm_settings.LLM_TIMEOUT, frozen at this module's import. It stays "
+            "inert only while every request names its own, and the day one does not, a request the "
+            "operator sized with LLM_TIMEOUT runs at whatever the client was built with")
+        assert "LLM_TIMEOUT" not in imported, (
+            f"[case26] {rel} imports LLM_TIMEOUT from utils.llm_settings while its client carries no "
+            "timeout of its own: that binding exists only to put a second copy of the knob back on a "
+            "request or on the client")
+
+    for rel, node in requests:
+        named = [src for kind, src in _timeout_bindings(node) if kind == "timeout"]
+        unproven = [src for kind, src in _timeout_bindings(node) if kind == "unproven"]
+        assert named or unproven, (
+            f"[case26] {rel} line {node.lineno}: a raw chat-completion request names no timeout, so "
+            "with no client-level default (half 1 forbids one) it runs at the openai SDK's own 600 s "
+            "read default - below the LLM_TIMEOUT the operator set, unhashed by the fingerprint, and "
+            "unnamed in provenance")
+
+    for rel in sorted(provider_files & agent_files):
+        path = os.path.join(REPO_ROOT, rel)
+        tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+        bare = [
+            n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == "Agent"
+            and not any(kw.arg == "model_settings" for kw in n.keywords)
+        ]
+        assert not bare, (
+            f"[case26] {rel} line(s) {bare}: an `Agent` in a file that feeds the shared client to "
+            "OpenAIProvider is built with no `model_settings=`, so its run carries no request-level "
+            "timeout, falls to the client (which carries none) and then to the SDK's own default - "
+            "the outcome half 1 exists to prevent, arrived at from the other side")
 
 
 CASES = [
@@ -766,6 +918,8 @@ CASES = [
     ("23 consolidation prompt pins entry + version in fingerprint", case23_consolidation_prompt_pins_entry_and_version),
     ("24 fingerprint invalidates when LLM_TIMEOUT moves", case24_fingerprint_invalidates_on_a_timeout_move),
     ("25 character-ID client carries no timeout of its own", case25_character_id_client_carries_no_timeout_of_its_own),
+    ("26 no shipped LLM client carries a timeout, no request runs without one",
+     case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_one),
 ]
 
 
