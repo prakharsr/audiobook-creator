@@ -102,7 +102,10 @@ Cases:
      written out as a file in case 8's shape fixture, which holds that the walk declines a driver the
      file really does hold: a walk over every statement outside a function or class body
      (`_module_level_nodes`), which asks which drivers the module could run rather than which
-     placements the walk opens, finds each one, while the walk sees none of them. What the
+     placements the walk opens, finds each one, while the walk sees none of them — and since
+     2026-11-30 the same fixture writes a marker inside a `def` and inside a `class` and demands that
+     outside-the-body walk decline both, which is what makes deleting the exclusion redden the case
+     (before that fixture existed, returning the whole `ast.walk` left the file at 8/8). What the
      miss costs is stated from the demand side
      beside it (the same one-step job reports a seen driver unrun and demands nothing for the missed
      one; its `demanded` clause re-runs a call the first half already made and can add no failure of
@@ -1548,13 +1551,21 @@ def _module_level_nodes(tree: ast.Module) -> list[ast.AST]:
     body executes both when the module is imported and when the file is run, so run, the marker's
     condition holds and its block fires; imported, the body still executes, only the condition is
     false (measured 2026-11-28 with a two-line file). What makes the exclusion right is not that the
-    block is unreachable but that the file offers no driver at the level a step can name — and the pin
-    is load-bearing on either reading, because a driver buried in a `def` or a `class` is found by
-    `ast.walk` and missed by the narrow walk, which is the mutation this fixture exists for. The
-    fail-open fixture needs a driver that the module could actually run: nested in a `try`, `with`,
-    `for`, `match` or `elif` arm is the whole point of the fixture, so the existence check has to
-    allow those placements and refuse a buried one, or the fixture can stop demonstrating a declined
-    placement while the case still reports ok."""
+    block is unreachable but that the file offers no driver at the level a step can name.
+
+    Until 2026-11-30 that reasoning was the only thing holding the exclusion up. This function has one
+    caller, the fail-open existence check in case 8, and every source that check reads writes its
+    driver where both walks agree, so deleting the exclusion — returning the whole `ast.walk` — left
+    this file at 8/8 (measured on the committed tree). What this docstring claimed then, that a driver
+    buried in a `def` or a `class` "is the mutation this fixture exists for", described a fixture that
+    did not exist. `buried_placements` in case 8 now writes a marker inside a `def` and inside a
+    `class` and demands this function decline both, so that mutation reddens it.
+
+    The fail-open fixture needs a driver that the module could actually run: nested in `try`/`else`,
+    `try`/`finally`, `with`, `for`, `match`, an `elif` body or a plain nested `if` — the seven
+    placements `fail_open_placements` holds — is the point of that fixture, so the existence check has
+    to allow those placements and refuse a buried one, or the fixture can stop demonstrating a
+    declined placement while the case still reports ok."""
     inside = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -1854,6 +1865,53 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 "as guards and so which ones the job must run - a contract change, and this fixture is "
                 "where it has to be made: if the widening is intended, drop the shapes it now opens "
                 "from `fail_open_placements` above and keep the ones it still misses")
+        # The exclusion in `_module_level_nodes` — everything inside a function or class body is
+        # dropped — is the other half of that contract, and it was pinned by nothing: measured
+        # 2026-11-30 on the committed tree, making the helper `return list(ast.walk(tree))` left this
+        # file at 8/8, because every fixture above writes its driver where the narrow walk and the
+        # full walk give the same answer. Two sources close that, one per body kind, and each is held
+        # from both sides so the comparison cannot go empty: the full walk really does find a driver
+        # in the file (otherwise "the narrow walk finds none" would compare two nothings), the narrow
+        # walk must not, and the job-facing consequence is stated beside it — a marker buried in a
+        # body is a file `_tracked_guard_paths` calls a helper, so no step is demanded for it. A
+        # class body is not dead code: it executes on import and on run, with the condition false on
+        # import (measured 2026-11-28), which is why the exclusion is argued from "no driver at the
+        # level a workflow step can name" and held here rather than from unreachability.
+        buried_placements = {
+            "tests/test_driver_in_def.py": (
+                'def main_loop() -> None:\n'
+                '    if __name__ == "__main__":\n        main()\n'),
+            "tests/test_driver_in_class.py": (
+                'class Runner:\n'
+                '    if __name__ == "__main__":\n        main()\n'),
+        }
+        if len(buried_placements) != 2:
+            # Every loop below passes on an empty dict, so a fixture that lost a source would report a
+            # held pin while pinning nothing - the same vacuity the guard above refuses.
+            raise AssertionError(
+                "buried_placements must hold one source per body kind (a `def` and a `class`); it "
+                f"holds {sorted(buried_placements)}")
+        for buried_path, buried_source in buried_placements.items():
+            buried_tree = ast.parse(buried_source)
+            if not any(_has_dunder_main_driver(node) for node in ast.walk(buried_tree)):
+                raise AssertionError(
+                    f"the buried-driver fixture {buried_path} holds no `__main__` test at all, so "
+                    "demanding that the narrow walk find none compares two walks that both answer "
+                    "nothing and the exclusion stays unpinned while the case reports ok")
+            if any(_has_dunder_main_driver(node)
+                   for node in _module_level_nodes(buried_tree)):
+                raise AssertionError(
+                    f"`_module_level_nodes` returned the `__main__` driver buried in {buried_path}'s "
+                    "body, so the function-or-class-body exclusion is no longer in effect (returning "
+                    "the whole `ast.walk` does exactly that). The exclusion is what keeps a driver "
+                    "nobody can name as a step out of the module-level answer this oracle reads")
+            (shape_root / buried_path).write_text(buried_source, encoding="utf-8")
+            if _tracked_guard_paths([buried_path], shape_root):
+                raise AssertionError(
+                    f"the classifier calls {buried_path} a guard although its only `__main__` test "
+                    "sits inside a body, so the job would demand a step for a file whose driver runs "
+                    "only if something calls the function - or, for a class body, never under the "
+                    "condition a step could name")
         # The consequence the classification has, stated from the demand side: a file the walk
         # declines is a file the case demands no step for, so a guard written in one of those
         # placements runs nowhere and the job passes. Measured 2026-11-28 the two clauses are not
