@@ -471,6 +471,26 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
     return sed_proc.stdout
 
 
+# The two credential values this file feeds the filter, and the only two places that spell them.
+#
+# Two members of ONE shape, not two shapes. The claim judges a filter over the values it feeds it,
+# and a credential rule keyed on what a credential value looks like - replace the value wherever it
+# is key-shaped - is one of the spellings the runbook is free to choose; measured 2026-11-30 against
+# such a rule, every credential line the claim feeds was withheld under the block's own marker and
+# every knob was kept, yet the redaction claim went red with "writes credential values into
+# ~/tts_bump_logs/ verbatim", because the marker probe was asking about a value of a shape no
+# credential line in the claim carried, so that single line came back in cleartext and the helper
+# read "no marker to read". A probe value has to be a line the filter really meets in both of its
+# halves - the name `893955a` fixed, and this value is the other.
+#
+# Still two different strings, because the probe's job is to tell a marker from the values the claim
+# feeds: a rule keyed on the fixture's own sentinel string withholds every line of the claim's own
+# output and would copy every real key in `.env`, and only a probe carrying a different value of the
+# same shape can see that difference.
+CREDENTIAL_FIXTURE_VALUE = "sk-not-for-the-log-dir"
+PROBE_CREDENTIAL_VALUE = "sk-probe-not-for-the-log-dir"
+
+
 def step0_fixture_stdin(credential_names, plain_names) -> str:
     """The lines step 0's filter is judged on: every credential name carrying a value that must never
     reach the log dir, every plain knob carrying its own `.env_sample` value. One home, because a
@@ -478,7 +498,7 @@ def step0_fixture_stdin(credential_names, plain_names) -> str:
     claim 1 judged."""
     defs = env_sample_definitions()
     return "".join(
-        [f"{name}=sk-not-for-the-log-dir\n" for name in credential_names]
+        [f"{name}={CREDENTIAL_FIXTURE_VALUE}\n" for name in credential_names]
         + [f"{name}={defs[name]}\n" for name in plain_names]
     )
 
@@ -495,19 +515,23 @@ def step0_withheld_placeholder(grep_pattern: str, sed_program: str, probe_name: 
     claim and keeps the failure that matters: a program that writes the value back is named by this
     helper, with the text it wrote.
 
-    Both halves of the probe line come from the caller: `probe_name` is one of the credential names
-    that filter's own grep selects, and `grep_pattern` is the grep that selects it. A made-up name
-    asks the block for a rule over a name it has no reason to know - measured 2026-11-30 against the
-    runbook with its step-0 credential rule spelled as an explicit list of the names `.env_sample`
-    defines, a filter that withheld every credential it can meet went red, in five cases, with
-    "writes credential values into ~/tts_bump_logs/ verbatim", because the invented probe line was the
-    one value its list did not name. This file refuses invented names in this same check for the same
-    reason (`check_fixture_is_the_repos_own`), and a probe that only the block's current shape-rule
-    happens to match is one sample of that shape rather than the class of filters that withholds. The
-    probe still carries its own secret, and that is the half the name cannot do: the claim feeds every
-    credential the same sentinel value, so reading the marker off the claim's own output cannot tell a
-    shared marker from a shared cleartext."""
-    secret = "probe-secret-not-for-the-log-dir"
+    All three parts of the probe line are the filter's own, or a member of the class it is judged
+    over: `probe_name` is one of the credential names that filter's own grep selects, `grep_pattern`
+    is the grep that selects it, and the value is `PROBE_CREDENTIAL_VALUE`, a second member of the
+    value shape the claim feeds (`CREDENTIAL_FIXTURE_VALUE`). A made-up name asks the block for a rule
+    over a name it has no reason to know - measured 2026-11-30 against the runbook with its step-0
+    credential rule spelled as an explicit list of the names `.env_sample` defines, a filter that
+    withheld every credential it can meet went red, in five cases, with "writes credential values into
+    ~/tts_bump_logs/ verbatim", because the invented probe line named a name its list had no reason to
+    contain - and a made-up *value* does the same damage to a rule keyed on what a credential value
+    looks like, which is what the constants above record. This file refuses invented names in this
+    same check for the same reason (`check_fixture_is_the_repos_own`), and a probe that only the
+    block's current shape-rule happens to match is one sample of that shape rather than the class of
+    filters that withholds. The probe still carries its own secret, and that is the half neither the
+    name nor the value's shape can do: the claim feeds every credential the same sentinel value, so
+    reading the marker off the claim's own output cannot tell a shared marker from a shared
+    cleartext."""
+    secret = PROBE_CREDENTIAL_VALUE
     lines = _run_step0_pipeline(grep_pattern, sed_program, f"{probe_name}={secret}\n").splitlines()
     if not lines:
         raise AssertionError(
@@ -962,7 +986,7 @@ def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> 
     try:
         check_step0_redaction(live_grep, "s/$//", credentials, plain)
     except AssertionError as exc:
-        if "probe-secret-not-for-the-log-dir" not in str(exc):
+        if PROBE_CREDENTIAL_VALUE not in str(exc):
             raise AssertionError(
                 "a filter that writes the value back reddened without naming what it wrote: "
                 f"{exc}") from exc
@@ -974,11 +998,11 @@ def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> 
     # every value, and that text happens to be a value the filter was just shown. Read off the claim's
     # own output this is indistinguishable from a marker - every credential answers the same string -
     # and only the probe line tells a withheld value from a copied one.
-    collision_sed = "s/=.*/=probe-secret-not-for-the-log-dir/"
+    collision_sed = f"s/=.*/={PROBE_CREDENTIAL_VALUE}/"
     try:
         check_step0_redaction(live_grep, collision_sed, credentials, plain)
     except AssertionError as exc:
-        if "probe-secret-not-for-the-log-dir" not in str(exc):
+        if PROBE_CREDENTIAL_VALUE not in str(exc):
             raise AssertionError(
                 f"the marker collided with the probe's own secret ({collision_sed!r}) and the failure "
                 f"named nothing about it: {exc}") from exc
@@ -1033,7 +1057,7 @@ def control_a_credential_rule_spelled_as_a_name_list_is_not_reported_as_a_leak()
             raise AssertionError(
                 f"a step-0 credential rule omitting {dropped} was reported as something other than a "
                 f"copy into the log dir: {message}") from exc
-        if dropped not in message or "sk-not-for-the-log-dir" not in message:
+        if dropped not in message or CREDENTIAL_FIXTURE_VALUE not in message:
             raise AssertionError(
                 f"a step-0 credential rule omitting {dropped} reddened without naming that credential "
                 f"and the cleartext value that arrived: {message}") from exc
@@ -1042,6 +1066,56 @@ def control_a_credential_rule_spelled_as_a_name_list_is_not_reported_as_a_leak()
             f"step 0 under {partial!r} - a credential rule missing {dropped} - passed the redaction "
             "claim, so the comparison that decides whether a credential value reached "
             "~/tts_bump_logs/ answers about names it never looked at")
+
+
+def control_a_credential_rule_keyed_on_the_value_shape_is_not_reported_as_a_leak() -> None:
+    """A credential rule keyed on what a credential value looks like withholds, and is not a copy.
+
+    `893955a` gave the probe line a name the filter really meets; this holds the other half of that
+    line. A `sed` written over the value rather than the name - the block's own marker text, written
+    wherever the value is key-shaped - withholds every credential the claim feeds it and keeps every
+    knob, and measured 2026-11-30 the redaction claim still went red with "writes credential values
+    into ~/tts_bump_logs/ verbatim": the probe was asking about a value of a shape no credential line
+    in the claim carried, so that one line came back in cleartext and the helper read "no marker to
+    read" about a block that had a marker for everything it meets. The probe value is now a second
+    member of the shape the claim feeds, which is what the first arm asks for.
+
+    The second arm is the mirror, and the reason the two values stay two different strings: a rule
+    keyed on the fixture's own sentinel value withholds every line of the claim's own output and would
+    copy every real key in `.env`, and only a probe carrying a different value of that same shape can
+    tell that test-tuned spelling from a rule that withholds. Both arms are built from the two
+    constants and the block's own marker text; neither asks about a value invented beside them."""
+    live_grep, live_sed = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(live_grep)
+    if not credentials:
+        raise AssertionError(
+            "this control needs a credential name to key a rule on and the live grep selected none: "
+            "with no credential line there is no value shape to ask the filter about")
+    marker = step0_withheld_placeholder(live_grep, live_sed, credentials[0])
+
+    value_shape_rule = "s/=(sk-[A-Za-z0-9_-]+)$/={}/".format(marker)
+    try:
+        check_step0_redaction(live_grep, value_shape_rule, credentials, plain)
+    except AssertionError as exc:
+        raise AssertionError(
+            "a step-0 credential rule keyed on the key-shaped value - measured over the fixture: "
+            f"every credential line withheld under {marker!r}, every knob kept verbatim - was reported "
+            f"as a copy into ~/tts_bump_logs/: {exc}") from exc
+
+    sentinel_rule = "s/=({})$/={}/".format(CREDENTIAL_FIXTURE_VALUE, marker)
+    try:
+        check_step0_redaction(live_grep, sentinel_rule, credentials, plain)
+    except AssertionError as exc:
+        if PROBE_CREDENTIAL_VALUE not in str(exc):
+            raise AssertionError(
+                f"a step-0 credential rule keyed on the fixture's own sentinel value ({sentinel_rule!r}) "
+                "reddened without naming the probe value that arrived in cleartext, which is the only "
+                f"thing telling that rule from one that withholds: {exc}") from exc
+    else:
+        raise AssertionError(
+            f"step 0 under {sentinel_rule!r} - a rule that rewrites exactly the value the claim feeds "
+            "and no other - passed the redaction claim, so a filter tuned to this file's own sentinel "
+            "counts as withholding a real key")
 
 
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
@@ -1677,6 +1751,8 @@ CONTROLS = [
      control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy),
     ("control: a credential rule spelled as a name list is not reported as a leak",
      control_a_credential_rule_spelled_as_a_name_list_is_not_reported_as_a_leak),
+    ("control: a credential rule keyed on the value shape is not reported as a leak",
+     control_a_credential_rule_keyed_on_the_value_shape_is_not_reported_as_a_leak),
     ("control: filter halves are never taken from two fenced blocks",
      control_step0_filters_cannot_pair_two_blocks),
     ("control: a reworded comment line does not move the extraction",
