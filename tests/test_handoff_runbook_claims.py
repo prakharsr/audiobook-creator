@@ -436,28 +436,39 @@ def step0_filters(text: str) -> tuple[str, str]:
 
 
 def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
-    """Run step 0's filter the way the block runs it: grep -E piped into sed -E, in a shell.
-    Quoted with shell single quotes, not Python repr: repr escapes the backslash in the sed
-    backreference and the substitution then writes a literal \\1 instead of the name."""
+    """Run step 0's filter with the same binaries the block runs on the box - real `grep -E`, real
+    `sed -E` - but as two processes instead of one shell pipeline.
+
+    The two stages are the same programs with the same arguments the operator pastes; only the join
+    differs, and that join is what this guard needs: a shell answers with the LAST stage's status, so
+    a `sed` whose program fails to compile (GNU sed exits 1 and writes nothing, e.g. the `s/x/y//I`
+    spelling measured on 2026-11-30) looked like a legal run that kept nothing, and claim 1 then
+    reported every credential as copied into the log dir when the snapshot would have been empty. One
+    stage per process keeps each stage's own status and stderr, which is the only thing that names the
+    side that moved. Nothing else about the run changes: grep -E and sed -E both read the pattern or
+    program from argv, so passing it as one argv element is what the shell's single quotes do."""
     for label, value in (("grep pattern", grep_pattern), ("sed program", sed_program)):
         if "'" in value:
             raise AssertionError(
-                f"step 0's {label} contains a single quote, so this guard can no longer place it "
-                "in the shell pipeline the block runs: " + repr(value)
+                f"step 0's {label} contains a single quote, so this guard can no longer read it out "
+                "of the block, which carries both halves inside single quotes: " + repr(value)
             )
-    proc = subprocess.run(
-        ["bash", "-c", f"grep -E '{grep_pattern}' | sed -E '{sed_program}'"],
-        input=stdin,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1):  # grep exits 1 when it matches nothing: a real outcome, not a crash
+    grep_proc = subprocess.run(
+        ["grep", "-E", grep_pattern], input=stdin, capture_output=True, text=True, check=False)
+    if grep_proc.returncode not in (0, 1):  # grep exits 1 when it matches nothing: a real outcome, not a crash
         raise AssertionError(
-            f"step 0's filter did not run (grep pattern {grep_pattern!r}, sed program "
-            f"{sed_program!r}): {proc.stderr.strip()}"
+            f"step 0's grep did not run (grep pattern {grep_pattern!r}): {grep_proc.stderr.strip()}"
         )
-    return proc.stdout
+    sed_proc = subprocess.run(
+        ["sed", "-E", sed_program], input=grep_proc.stdout, capture_output=True, text=True, check=False)
+    if sed_proc.returncode != 0:
+        raise AssertionError(
+            f"step 0's sed program did not run (exit {sed_proc.returncode}): "
+            f"{sed_proc.stderr.strip() or 'sed wrote nothing to stderr'} - the program is "
+            f"{sed_program!r}, and with sed dead no line reaches the snapshot, so nothing here can "
+            "say whether a value was withheld or kept"
+        )
+    return sed_proc.stdout
 
 
 def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_names) -> None:
@@ -471,6 +482,16 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
         for line in _run_step0_pipeline(grep_pattern, sed_program, stdin).splitlines()
         if "=" in line
     )
+
+    if stdin.strip() and not out:
+        # Reached when the filter runs and keeps nothing (a sed program like `d`, which exits 0): the
+        # snapshot file would be empty, which is not a credential leak, and naming credentials here
+        # sends the operator to widen the redaction rule for a filter that redacts nothing at all.
+        raise AssertionError(
+            f"step 0's filter produced no `NAME=value` line from {len(stdin.splitlines())} input "
+            f"line(s) (grep {grep_pattern!r}, sed {sed_program!r}), so "
+            f"~/tts_bump_logs/ would hold an empty snapshot and this case can say nothing about "
+            "withholding")
 
     leaked = [name for name in credential_names if "<value withheld>" not in out.get(name, "")]
     if leaked:
@@ -760,6 +781,45 @@ def control_narrower_grep_loses_knobs() -> None:
         lambda: check_step0_grep_selects_knobs(NARROWER_GREP_PATTERN),
         "a prefix list that dropped TTS_ and LLM_",
     )
+
+
+# Two filter programs that cannot do the redaction at all, both with a legal-looking shell result.
+# UNCOMPILABLE is the `s/x/y//I` spelling measured on 2026-11-30: GNU sed answers
+# "sed: -e expression #1, char 74: unknown option to `s'" and exits 1 with no output. KEEPS_NOTHING
+# compiles and exits 0 having deleted every line. Either way the snapshot would be empty, and either
+# way the pre-2026-11-30 pipeline reader reported "step 0 would copy these credential values into
+# ~/tts_bump_logs/" - the one conclusion the empty output rules out - because a shell pipeline answers
+# with sed's status only, and sed's 1 was inside the (0, 1) set that means "grep matched nothing".
+UNCOMPILABLE_SED_PROGRAM = PREVIOUS_SED_PROGRAM + "//I"
+KEEPS_NOTHING_SED_PROGRAM = "d"
+
+
+def control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak() -> None:
+    """A filter that cannot write the snapshot must not be reported as leaking into it.
+
+    Both arms check the message, not only the failure: the point of the case is that a red run names
+    the side that moved (the sed program) rather than sending the operator to widen the credential
+    rule while the keys never reached `~/tts_bump_logs/` at all."""
+    grep_pattern, _ = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(grep_pattern)
+    for label, program, must_name in (
+        ("a sed program that does not compile", UNCOMPILABLE_SED_PROGRAM, "sed"),
+        ("a sed program that keeps no line", KEEPS_NOTHING_SED_PROGRAM, "empty snapshot"),
+    ):
+        try:
+            check_step0_redaction(grep_pattern, program, credentials, plain)
+        except AssertionError as exc:
+            message = str(exc)
+            if "would copy these credential values" in message:
+                raise AssertionError(
+                    f"{label} was reported as a credential leak: {message}") from exc
+            if must_name not in message:
+                raise AssertionError(
+                    f"{label} failed, but the message does not name the broken side (it must "
+                    f"contain {must_name!r}): {message}") from exc
+        else:
+            raise AssertionError(
+                f"{label} passed claim 1, which then compared nothing at all")
 
 
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
@@ -1383,6 +1443,8 @@ CONTROLS = [
     ("control: pre-fix credential filter is rejected", control_previous_sed_withholds_a_count),
     ("control: hand-written credential fixture is rejected", control_handwritten_credential_fixture_is_rejected),
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
+    ("control: a filter that cannot write the snapshot is named, not called a leak",
+     control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak),
     ("control: filter halves are never taken from two fenced blocks",
      control_step0_filters_cannot_pair_two_blocks),
     ("control: a reworded comment line does not move the extraction",
