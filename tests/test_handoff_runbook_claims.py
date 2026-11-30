@@ -471,12 +471,21 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
     return sed_proc.stdout
 
 
-def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_names) -> None:
+def step0_fixture_stdin(credential_names, plain_names) -> str:
+    """The lines step 0's filter is judged on: every credential name carrying a value that must never
+    reach the log dir, every plain knob carrying its own `.env_sample` value. One home, because a
+    control that builds its own copy can quietly judge the filter on a different set of names than
+    claim 1 judged."""
     defs = env_sample_definitions()
-    stdin = "".join(
+    return "".join(
         [f"{name}=sk-not-for-the-log-dir\n" for name in credential_names]
         + [f"{name}={defs[name]}\n" for name in plain_names]
     )
+
+
+def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_names) -> None:
+    defs = env_sample_definitions()
+    stdin = step0_fixture_stdin(credential_names, plain_names)
     out = dict(
         line.split("=", 1)
         for line in _run_step0_pipeline(grep_pattern, sed_program, stdin).splitlines()
@@ -493,7 +502,20 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
             f"~/tts_bump_logs/ would hold an empty snapshot and this case can say nothing about "
             "withholding")
 
-    leaked = [name for name in credential_names if "<value withheld>" not in out.get(name, "")]
+    absent = [name for name in credential_names if name not in out]
+    if absent:
+        # A name the filter never emitted cannot have had its value copied: the line reached neither
+        # the snapshot nor the redaction rule. Emptiness is not the only way to arrive at that - a
+        # program that drops just the credential lines leaves the plain knobs behind and answers 0 - so
+        # the verdict is taken per name. Claiming a copy here sends the operator to widen the
+        # credential rule for lines that are nowhere in ~/tts_bump_logs/.
+        raise AssertionError(
+            f"step 0 wrote no line for {len(absent)} of {len(credential_names)} credential name(s) it "
+            f"was asked to withhold: {absent} - those values are absent from ~/tts_bump_logs/, not "
+            "copied into it, so this run says nothing about whether the rule that withholds them is "
+            f"wide enough (the filter kept {len(out)} of {len(stdin.splitlines())} line(s))")
+
+    leaked = [name for name in credential_names if "<value withheld>" not in out[name]]
     if leaked:
         raise AssertionError(
             f"step 0 would copy these credential values into ~/tts_bump_logs/: {leaked} - that "
@@ -795,16 +817,24 @@ KEEPS_NOTHING_SED_PROGRAM = "d"
 
 
 def control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak() -> None:
-    """A filter that cannot write the snapshot must not be reported as leaking into it.
+    """A filter that does not write a line must not be reported as leaking that line into the log dir.
 
-    Both arms check the message, not only the failure: the point of the case is that a red run names
-    the side that moved (the sed program) rather than sending the operator to widen the credential
-    rule while the keys never reached `~/tts_bump_logs/` at all."""
-    grep_pattern, _ = step0_filters(_handoff_text())
+    Three arms, one rule. A program that does not compile, a program that keeps nothing, and a program
+    that withholds correctly and then drops only the credential lines all leave a credential value out
+    of `~/tts_bump_logs/`, and the pre-2026-11-30 reader called all three "step 0 would copy these
+    credential values" - the one conclusion those outputs rule out. Every arm checks the message, not
+    only the failure: a red run has to name the side that moved (the broken stage, or the names that
+    never arrived) rather than send the operator to widen the credential rule - one of the two step-0
+    decisions still with the maintainer - over lines that reached the log dir nowhere at all."""
+    grep_pattern, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(grep_pattern)
+    # Derived from the fixture's own names, so no second copy of the block's credential rule is here:
+    # the arm deletes exactly the names claim 1 expects to see withheld.
+    drops_credential_lines = live_sed + ";/^(" + "|".join(credentials) + ")=/d"
     for label, program, must_name in (
         ("a sed program that does not compile", UNCOMPILABLE_SED_PROGRAM, "sed"),
         ("a sed program that keeps no line", KEEPS_NOTHING_SED_PROGRAM, "empty snapshot"),
+        ("a sed program that drops the credential lines", drops_credential_lines, credentials[0]),
     ):
         try:
             check_step0_redaction(grep_pattern, program, credentials, plain)
