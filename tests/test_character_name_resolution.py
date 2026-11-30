@@ -823,10 +823,14 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
       2. Every raw `chat.completions.create` in a shipped source names a timeout. Without this half
          the first is a trap: removing a client-level default would move any unmarked request from
          `LLM_TIMEOUT` onto the openai SDK's own 600 s read default, below what the operator set.
-      3. Every file that hands the client to pydantic-ai's `OpenAIProvider` builds every `Agent` with
-         `model_settings=`, because that keyword is where an agent run's request-level timeout comes
-         from - `build_model_settings` puts it there, read through the module and hashed by
-         `char_id_fingerprint`.
+      3. Every `Agent` construction in a tracked source carries `model_settings=`, because that keyword
+         is where an agent run's request-level timeout comes from - `build_model_settings` puts it
+         there, read through the module and hashed by `char_id_fingerprint`. The scope is every
+         shipped source, not only the files that also build `OpenAIProvider`: measured 2026-12-01, the
+         file-scoped pairing walked `provider_files & agent_files`, so an `Agent` in a module handed its
+         model from elsewhere sat outside the loop while both sets stayed non-empty, and the case
+         reported ok on a half that compared nothing. The floor below is what makes this half's
+         emptiness mean "no bare Agent" rather than "no Agent read".
 
     A client is in class by the `base_url` it is built with: a name containing `_LLM_BASE_URL` is in,
     anything else is out (today one client built on `TTS_BASE_URL`, whose knob is `TTS_TIMEOUT` and
@@ -834,7 +838,7 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
     rather than skipped. Reading every tracked source is what covers a fifth entry point the day it
     lands, and it is also why the non-empty floor below is load-bearing: a reader that stopped
     matching the shipped spelling would otherwise answer about an empty set."""
-    clients, requests, provider_files, agent_files = [], [], set(), set()
+    clients, requests, provider_files, agent_files, bare_agents = [], [], set(), set(), []
     sources = _tracked_pipeline_sources()
     for rel in sources:
         path = os.path.join(REPO_ROOT, rel)
@@ -860,6 +864,8 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
                 provider_files.add(rel)
             elif name == "Agent":
                 agent_files.add(rel)
+                if not any(kw.arg == "model_settings" for kw in node.keywords):
+                    bare_agents.append(f"{rel}:{node.lineno}")
         if clients_here:
             imported = _client_constructions_and_llm_names(path)[1]
             clients.extend((rel, node, imported) for rel, node in clients_here)
@@ -896,20 +902,14 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
             "unnamed in provenance. A `**` splat this case cannot read counts as no timeout: an "
             "unreadable keyword set is not proof that a timeout is in it")
 
-    for rel in sorted(provider_files & agent_files):
-        path = os.path.join(REPO_ROOT, rel)
-        tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
-        bare = [
-            n.lineno for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == "Agent"
-            and not any(kw.arg == "model_settings" for kw in n.keywords)
-        ]
-        assert not bare, (
-            f"[case26] {rel} line(s) {bare}: an `Agent` in a file that feeds the shared client to "
-            "OpenAIProvider is built with no `model_settings=`, so its run carries no request-level "
-            "timeout, falls to the client (which carries none) and then to the SDK's own default - "
-            "the outcome half 1 exists to prevent, arrived at from the other side")
+    assert not bare_agents, (
+        f"[case26] {', '.join(bare_agents)}: an `Agent` built with no `model_settings=` carries no "
+        "request-level timeout, falls to the client (which half 1 keeps timeout-free) and then to the "
+        "openai SDK's own 600 s default - the outcome half 1 exists to prevent, arrived at from the "
+        "other side. Settings passed positionally, or only at `agent.run(..., model_settings=...)`, "
+        "count as missing here: a keyword this case does not look at is not proof that the run names "
+        "a timeout, and an author who needs that spelling widens the reader rather than passing a "
+        "bare `Agent` through")
 
 
 CASES = [
