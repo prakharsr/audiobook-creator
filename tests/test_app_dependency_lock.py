@@ -162,8 +162,9 @@ def _subprocess_run(args: list[str], note: str, **kwargs):
     except subprocess.TimeoutExpired as exc:
         raise AssertionError(
             f"{note} ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (`{' '.join(args)}`"
-            f"), so the process is wedged: a bound is what keeps this run able to name the call that "
-            "never returned instead of printing nothing") from exc
+            f"), so either that program is wedged or GUARD_SUBPROCESS_TIMEOUT sits below what this call "
+            "needs: a bound is what keeps this run able to name the call that never returned instead of "
+            "printing nothing") from exc
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 LOCK = REPO_ROOT / "uv.lock"
 REQUIREMENTS = REPO_ROOT / "requirements.txt"

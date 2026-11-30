@@ -466,9 +466,9 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
     except subprocess.TimeoutExpired as exc:
         raise AssertionError(
             f"step 0's grep ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (pattern "
-            f"{grep_pattern!r}), so the stage is wedged and no value can be called withheld or kept: "
-            "the bound exists so a hung filter still leaves this run a named verdict and a tally "
-            "instead of silence") from exc
+            f"{grep_pattern!r}), so either that stage is wedged or GUARD_SUBPROCESS_TIMEOUT sits below "
+            "what it needs, and no value can be called withheld or kept: the bound exists so a hung "
+            "filter still leaves this run a named verdict and a tally instead of silence") from exc
     if grep_proc.returncode not in (0, 1):  # grep exits 1 when it matches nothing: a real outcome, not a crash
         raise AssertionError(
             f"step 0's grep did not run (grep pattern {grep_pattern!r}): {grep_proc.stderr.strip()}"
@@ -480,9 +480,9 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
     except subprocess.TimeoutExpired as exc:
         raise AssertionError(
             f"step 0's sed ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (program "
-            f"{sed_program!r}), so the stage is wedged and no value can be called withheld or kept: "
-            "the bound exists so a hung filter still leaves this run a named verdict and a tally "
-            "instead of silence") from exc
+            f"{sed_program!r}), so either that stage is wedged or GUARD_SUBPROCESS_TIMEOUT sits below "
+            "what it needs, and no value can be called withheld or kept: the bound exists so a hung "
+            "filter still leaves this run a named verdict and a tally instead of silence") from exc
     if sed_proc.returncode != 0:
         raise AssertionError(
             f"step 0's sed program did not run (exit {sed_proc.returncode}): "
