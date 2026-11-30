@@ -144,6 +144,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # is inserted before the settings import rather than left to the interpreter.
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+# The settings import is where this guard stops being hermetic, stated here because nothing else in the
+# file shows it: `utils/llm_settings.py` calls `load_dotenv()` at import, so a name in the developer's
+# untracked `.env` is already in `os.environ` when this file starts its own work, and `_uv_export` below
+# builds its child env as `{**os.environ, "UV_CACHE_DIR": …}` — so a `UV_*` name in that `.env` reaches
+# the very export this guard compares against `requirements.txt`. One more input to the file whose whole
+# job is the pinned environment, invisible to anyone reading the comparison. Left as a named coupling
+# rather than a fix, and the inertness is now measured: exporting `UV_INDEX_URL`, `UV_EXCLUDE_NEWER` and
+# `UV_HTTP_TIMEOUT` over the same `uv export --frozen` (the PATH's uv, 0.8.11 on 2026-12-01, which is
+# the binary `shutil.which("uv")` hands this guard) wrote 925 lines identical to the unpatched run but
+# for the header comment echoing the output path — the names did not move the exported set. That simulates the
+# mechanism (`.env` -> `os.environ` -> uv) and does not say what the unreadable file holds, and
+# `--frozen` is what confines uv to re-reading the committed lock to begin with. A tighter close would
+# name the child env's inputs explicitly (PATH, HOME, SSL cert variables and `UV_CACHE_DIR`) instead of copying
+# `os.environ`, and would have to move `utils/llm_settings.py`'s comment, which describes the coupling
+# as it stands.
 from utils.llm_settings import GUARD_SUBPROCESS_TIMEOUT  # noqa: E402
 
 
