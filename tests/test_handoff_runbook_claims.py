@@ -483,8 +483,9 @@ def step0_fixture_stdin(credential_names, plain_names) -> str:
     )
 
 
-def step0_withheld_placeholder(sed_program: str) -> str:
-    """What step 0's own `sed` writes in place of a credential value, read by running that program.
+def step0_withheld_placeholder(grep_pattern: str, sed_program: str, probe_name: str) -> str:
+    """What a snapshot `sed` writes in place of a credential value, read by running that program over
+    one line the filter can actually meet.
 
     The marker's text is not a fact the redaction claim needs: what the claim decides is that the value
     does not survive the filter. Two places compared the snapshot against a hand-written
@@ -494,21 +495,24 @@ def step0_withheld_placeholder(sed_program: str) -> str:
     claim and keeps the failure that matters: a program that writes the value back is named by this
     helper, with the text it wrote.
 
-    The probe carries its own secret and its own name rather than reading the marker off the claim's
-    already-produced output, because the claim feeds every credential the same sentinel value: a block
-    that copied all six in cleartext and a block that withholds all six under one marker answer
-    identically that way, and only a probe whose secret no output line should contain tells them apart.
-    It runs under the committed block's own grep, not the caller's, because the marker is a property of
-    the `sed` program: a control that hands this helper an injected snapshot step while selecting two
-    invented names is still asking what that program writes for a credential line."""
+    Both halves of the probe line come from the caller: `probe_name` is one of the credential names
+    that filter's own grep selects, and `grep_pattern` is the grep that selects it. A made-up name
+    asks the block for a rule over a name it has no reason to know - measured 2026-11-30 against the
+    runbook with its step-0 credential rule spelled as an explicit list of the names `.env_sample`
+    defines, a filter that withheld every credential it can meet went red, in five cases, with
+    "writes credential values into ~/tts_bump_logs/ verbatim", because the invented probe line was the
+    one value its list did not name. This file refuses invented names in this same check for the same
+    reason (`check_fixture_is_the_repos_own`), and a probe that only the block's current shape-rule
+    happens to match is one sample of that shape rather than the class of filters that withholds. The
+    probe still carries its own secret, and that is the half the name cannot do: the claim feeds every
+    credential the same sentinel value, so reading the marker off the claim's own output cannot tell a
+    shared marker from a shared cleartext."""
     secret = "probe-secret-not-for-the-log-dir"
-    probe_name = "PROBE_CREDENTIAL_KEY"
-    block_grep, _ = step0_filters(_handoff_text())
-    lines = _run_step0_pipeline(block_grep, sed_program, f"{probe_name}={secret}\n").splitlines()
+    lines = _run_step0_pipeline(grep_pattern, sed_program, f"{probe_name}={secret}\n").splitlines()
     if not lines:
         raise AssertionError(
-            f"step 0's filter wrote nothing for a credential-shaped line it was given (grep "
-            f"{block_grep!r}, sed {sed_program!r}): the marker cannot be read, so no value can be "
+            f"step 0's filter wrote nothing for the credential line {probe_name} it was given (grep "
+            f"{grep_pattern!r}, sed {sed_program!r}): the marker cannot be read, so no value can be "
             "called withheld or copied")
     name, _, value = lines[0].partition("=")
     if name != probe_name:
@@ -556,8 +560,12 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
 
     # The marker is read from the program under test, not copied in this file, so rewording it in the
     # runbook moves the claim with it instead of reddening it for the wrong reason. Equality, because
-    # the block replaces the whole value.
-    placeholder = step0_withheld_placeholder(sed_program)
+    # the block replaces the whole value. The probe is one of the names this filter was already asked
+    # to withhold, so the program is asked what it writes for a line it will really meet; a filter
+    # given no credential name at all (a step that snapshots knobs only) has no such line and no
+    # leakage to decide, which is why the read is conditional rather than a probe invented for it.
+    placeholder = (step0_withheld_placeholder(grep_pattern, sed_program, credential_names[0])
+                   if credential_names else None)
     leaked = [name for name in credential_names if out[name] != placeholder]
     if leaked:
         raise AssertionError(
@@ -935,7 +943,7 @@ def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> 
     inside the claim."""
     live_grep, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(live_grep)
-    marker = step0_withheld_placeholder(live_sed)
+    marker = step0_withheld_placeholder(live_grep, live_sed, credentials[0])
     if marker != "<value withheld>":
         raise AssertionError(
             f"step 0's marker, read from the block, is {marker!r} and not the `<value withheld>` the "
@@ -978,6 +986,62 @@ def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> 
         raise AssertionError(
             f"step 0 under {collision_sed!r} wrote the probe's secret in place of every value and the "
             "claim passed, so the marker read from the block was a value, not a marker")
+
+
+def control_a_credential_rule_spelled_as_a_name_list_is_not_reported_as_a_leak() -> None:
+    """A credential rule that names its credentials is a spelling, not a leak - and one that misses a
+    name is.
+
+    The redaction claim now reads the marker by running the block's program over a line it picks from
+    the caller's own credential names. That buys the runbook freedom in how it states the credential
+    rule, which the shape-rule spelling hid: measured 2026-11-30, replacing step 0's `sed` with one
+    listing the six names `.env_sample` defines - every credential withheld, nothing leaked - reddened
+    a claim and four controls with "writes credential values into ~/tts_bump_logs/ verbatim", because
+    the line the helper probed was a name that list had no reason to contain. Both directions are
+    pinned here, and both are built from the fixture rather than spelled out, the marker text
+    included.
+
+    The second arm is also the only thing that pins the comparison deciding a copied value. Before the
+    probe took a real name, the helper's own secret check answered every broad shape first, and
+    deleting that comparison left the file green with the leak half of claim 1 deciding nothing."""
+    live_grep, live_sed = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(live_grep)
+    if len(credentials) < 2:
+        raise AssertionError(
+            f"this control needs at least two credential names and found {credentials}: with one it "
+            "cannot name a list that withholds everything and a list that misses one")
+    marker = step0_withheld_placeholder(live_grep, live_sed, credentials[0])
+
+    def name_list_rule(names: list[str]) -> str:
+        return "s/^(({}))=.*/\\1={}/".format("|".join(names), marker)
+
+    try:
+        check_step0_redaction(live_grep, name_list_rule(credentials), credentials, plain)
+    except AssertionError as exc:
+        raise AssertionError(
+            f"a step-0 credential rule listing all {len(credentials)} credential names `.env_sample` "
+            f"defines was reported as a copy into ~/tts_bump_logs/: {exc}") from exc
+    # The last name, not the first: the first is the probe this filter reads the marker with, and the
+    # failure asked for here is the claim's own verdict, not that check refusing to read a marker.
+    dropped = credentials[-1]
+    partial = name_list_rule([name for name in credentials if name != dropped])
+    try:
+        check_step0_redaction(live_grep, partial, credentials, plain)
+    except AssertionError as exc:
+        message = str(exc)
+        if "would copy these credential values" not in message:
+            raise AssertionError(
+                f"a step-0 credential rule omitting {dropped} was reported as something other than a "
+                f"copy into the log dir: {message}") from exc
+        if dropped not in message or "sk-not-for-the-log-dir" not in message:
+            raise AssertionError(
+                f"a step-0 credential rule omitting {dropped} reddened without naming that credential "
+                f"and the cleartext value that arrived: {message}") from exc
+    else:
+        raise AssertionError(
+            f"step 0 under {partial!r} - a credential rule missing {dropped} - passed the redaction "
+            "claim, so the comparison that decides whether a credential value reached "
+            "~/tts_bump_logs/ answers about names it never looked at")
 
 
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
@@ -1239,7 +1303,7 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     stdin = (f"{knob}=plain\n  {knob}=indented\nexport {knob}=exported\n"
              f"{credential}=real-value\n  {credential}=real-value\n")
     kept = _run_step0_pipeline(live_grep, live_sed, stdin).splitlines()
-    marker = step0_withheld_placeholder(live_sed)
+    marker = step0_withheld_placeholder(live_grep, live_sed, credential)
     if kept != [f"{knob}=plain", f"{credential}={marker}"]:
         raise AssertionError(
             f"step 0's filter answered {kept} for the three spellings dotenv all honours; the shape it "
@@ -1607,6 +1671,8 @@ CONTROLS = [
      control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak),
     ("control: rewording the snapshot marker is not a cleartext copy",
      control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy),
+    ("control: a credential rule spelled as a name list is not reported as a leak",
+     control_a_credential_rule_spelled_as_a_name_list_is_not_reported_as_a_leak),
     ("control: filter halves are never taken from two fenced blocks",
      control_step0_filters_cannot_pair_two_blocks),
     ("control: a reworded comment line does not move the extraction",
