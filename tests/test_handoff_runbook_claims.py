@@ -1508,6 +1508,67 @@ def control_knob_only_snapshot_step_is_accepted() -> None:
     check_every_snapshot_filter_is_checked(doctored)
 
 
+def control_knob_only_step_that_withholds_a_knob_is_rejected_through_the_loop() -> None:
+    """The knobs-only step's keeping half, demanded through the live loop and not through the helper.
+
+    Two teeth, one injection. The step greps the same two plain knobs the acceptance control above
+    uses, and carries `SNAPSHOT_STEP_SED`, which rewrites every value it is handed - so it promises to
+    keep two knobs and keeps neither, and the keeping half of `check_step0_redaction` has to name
+    them. That half is not reachable from the acceptance control, which injects step 0's own name rule
+    and therefore holds its keeping assertion true by construction; nor from a `return` taken early on
+    an empty credential list, which is the shape that left the keeping half unpined.
+
+    The failure arrives through `check_every_snapshot_filter_is_checked`'s loop, which is the second
+    and larger point: this is the only place the file demands that the loop *call* the check. Measured
+    2026-12-01 on the tree that added the acceptance control - replacing that loop's call with `pass`
+    left the file printing 5/5 claims and 20/20 controls, exit 0, because the controls that do exercise
+    the helper call it directly and so prove the helper works without proving that the runbook's own
+    filter is judged. The live claim that decides whether step 0 withholds the keys was the one left
+    reporting ok on nothing, and that snapshot is what later agent sessions read back into model
+    context.
+
+    The message is checked, not just the raise: `_expect_fail` discards it, and an `IndexError` from a
+    removed conditional or the empty-fixture floor would otherwise be reported as this failure."""
+    text = _handoff_text()
+    live = snapshot_filters(text)
+    only_grep = knob_pair_grep()
+    doctored = text + _snapshot_step_fence(only_grep, SNAPSHOT_STEP_SED)
+    expected = (only_grep, SNAPSHOT_STEP_SED)
+    seen = snapshot_filters(doctored)
+    if seen != live + [expected]:
+        raise AssertionError(
+            f"appending a knobs-only step that withholds every value answers {seen}, expected "
+            f"{live + [expected]}: the step this control hands the guard is not being read, so a "
+            "failure raised over some other step would be reported as this one")
+    names = fixture_from_env_sample(only_grep)[1]
+    if len(names) != 2:
+        raise AssertionError(
+            f"{only_grep!r} was meant to select two plain knobs and the fixture derived from it is "
+            f"{names}: the keeping half is then demanded of a different number of names than the step "
+            "under test promises to keep")
+    try:
+        check_every_snapshot_filter_is_checked(doctored)
+    except AssertionError as exc:
+        message = str(exc)
+        if "withholds non-credential knobs it must keep" not in message:
+            raise AssertionError(
+                f"a knobs-only step that withholds both its knobs failed with {message!r}, which names "
+                "the keeping half of the redaction check: the step was read, but not for the reason "
+                "this control asserts")
+        missing = [name for name in names if name not in message]
+        if missing:
+            raise AssertionError(
+                f"the refusal of a knobs-only step that withholds both its knobs did not name {missing} "
+                f"(message: {message!r}): an operator told that knobs are withheld has to know which "
+                "two, or they go looking through the runbook")
+        return
+    raise AssertionError(
+        "the guard reported ok against a knobs-only step that withholds the two knobs it promises to "
+        "keep: either the keeping half of the redaction check stopped running, or "
+        "`check_every_snapshot_filter_is_checked` stopped calling it, and the live claim about step 0 "
+        "then measures nothing behind its ok")
+
+
 def control_snapshot_pipelines_on_one_line_are_read_apart() -> None:
     """`&&`, `||` and `;` join pipelines into one line the operator pastes as one command, but each
     half of a filter still has to come from the pipeline that writes the snapshot file.
@@ -1980,6 +2041,8 @@ CONTROLS = [
      control_credential_only_snapshot_step_is_accepted),
     ("control: a knobs-only snapshot step is accepted",
      control_knob_only_snapshot_step_is_accepted),
+    ("control: a knobs-only step that withholds a knob is rejected through the live loop",
+     control_knob_only_step_that_withholds_a_knob_is_rejected_through_the_loop),
     ("control: a filter added inside the live fence is read as its own command",
      control_snapshot_filters_never_pair_two_commands),
     ("control: step 5 whose boot command lacks the PATH prefix is rejected",
