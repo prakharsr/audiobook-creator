@@ -30,9 +30,9 @@ Cases:
      closure check `--no-deps` skipped. The case also censuses the platform marker on
      every pin line against [tool.uv].environments, because the name/version
      comparisons strip markers and a different uv writes the same pins without them.
-  2. The serving stack stays out           - no torch, vllm or vllm-omni in the app
-     environment, named either in the manifest or in the install file, which is what
-     keeps the lock portable across GPUs (decision 2).
+  2. The serving stack stays out           - no torch, torchvision, torchaudio, vllm or
+     vllm-omni in the app environment, named either in the manifest or in the install file,
+     which is what keeps the lock portable across GPUs (decision 2).
   3. The image pins what it builds with    - the shipped stage's FROM (the last one, the only
      one whose filesystem becomes the image) carries a full X.Y.Z (a variant or codename
      suffix and an exact `@sha256` digest pin it tighter and are accepted), and the uv layer
@@ -124,6 +124,15 @@ Cases:
      ephemeral install that measured the zero-collection figure), and this file asserts what the job
      names, so whether a pytest happens to be installed changes no assertion here. Pinning its
      absence would guard a comment, not the shipped system.
+  9. The environment handed to `uv export`  - the parent's, minus the whole `UV_*` namespace, plus
+     this run's cache dir. `utils.llm_settings` runs `load_dotenv()` at import and uv reads its
+     configuration out of that namespace, so a name in a developer's untracked `.env` decides what
+     this file compares: measured 2026-12-01 at the PATH's uv 0.8.11, `UV_PROJECT` pointing
+     elsewhere makes `uv export --frozen` fail with "Unable to find lockfile", and the same
+     environment passes once the namespace is denied. The case pins the subtraction against a
+     fixture parent; it does not pin the call site that performs it — restoring an inline
+     `{**os.environ, ...}` at the call leaves 9/9 green — which is booked with its cost on the
+     status board rather than papered over here.
 """
 
 from __future__ import annotations
@@ -2128,21 +2137,25 @@ def case_uv_export_child_names_its_own_uv_inputs() -> None:
             "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
             "UV_CACHE_DIR": tmp,
         }
-        assert env == expected, (
-            f"the export child is not the parent minus `UV_*` plus this run's cache dir: {env}. A "
-            "name kept from the parent decides what uv writes out, and a name dropped by mistake "
-            "(PATH, HOME, the SSL certificate file) fails the child for a reason that has nothing to "
-            "do with the lock")
+        if env != expected:
+            raise AssertionError(
+                f"the export child is not the parent minus `UV_*` plus this run's cache dir: {env}. A "
+                "name kept from the parent decides what uv writes out, and a name dropped by mistake "
+                "(PATH, HOME, the SSL certificate file) fails the child for a reason that has nothing "
+                "to do with the lock")
 
         live = _uv_child_env(tmp)
         stray = sorted(k for k in live if k.startswith("UV_"))
-        assert stray == ["UV_CACHE_DIR"], (
-            f"the shipped call path leaves {stray} for uv to read from the environment this guard "
-            "started in. `utils.llm_settings` loads `.env` at import, so any of those names is an "
-            "input to the closure being compared against requirements.txt")
-        assert live.get("PATH") == os.environ.get("PATH") and live.get("HOME") == os.environ.get("HOME"), (
-            "the shipped call dropped a name uv still needs (PATH for its helpers, HOME for its system "
-            "config) on the way to filtering `UV_*`: the fix is a subtraction, not a replacement")
+        if stray != ["UV_CACHE_DIR"]:
+            raise AssertionError(
+                f"the shipped call path leaves {stray} for uv to read from the environment this guard "
+                "started in. `utils.llm_settings` loads `.env` at import, so any of those names is an "
+                "input to the closure being compared against requirements.txt")
+        if live.get("PATH") != os.environ.get("PATH") or live.get("HOME") != os.environ.get("HOME"):
+            raise AssertionError(
+                "the shipped call dropped a name uv still needs (PATH for its helpers, HOME for its "
+                "system config) on the way to filtering `UV_*`: the fix is a subtraction, not a "
+                "replacement")
 
 
 CASES = [
