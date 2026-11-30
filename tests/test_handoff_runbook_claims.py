@@ -1292,25 +1292,64 @@ def credential_pair_grep() -> str:
     return "^(" + "|".join(defined_names(2, credentials=True)) + ")="
 
 
+def knob_pair_grep() -> str:
+    """A grep selecting exactly two plain knobs whose values the runbook's own rule keeps.
+
+    The mirror of `credential_pair_grep`, and one step derivation rather than a second spelling of
+    "a step that snapshots knobs only". Picking the two names is not free: step 0's rule rewrites a
+    value that carries a secret inside it whatever the name says — an `?api_key=…` in a `*_BASE_URL` —
+    so the first two plain names in `.env_sample` order can be names the rule withholds, and a
+    knobs-only step built from those fails the keeping half for a reason that has nothing to do with
+    the shape under test. The names are therefore read out of the live rule: every plain name whose
+    value survives step 0's own pipeline, which is exactly the class a knobs-only step can promise to
+    keep. Derived rather than listed, so a rename in `.env_sample` moves the fixture with the sample
+    instead of leaving this control to complain about a pattern that selects nothing.
+    """
+    live_grep, live_sed = step0_filters(_handoff_text())
+    plain = {n: v for n, v in env_sample_definitions().items() if not CREDENTIAL_NAME_RE.match(n)}
+    if not plain:
+        raise AssertionError(
+            f"{ENV_SAMPLE.relative_to(REPO_ROOT)} defines no name outside the credential shape, so no "
+            "knobs-only snapshot step can be written and this file's knobs-only control has lost the "
+            "shape it asserts")
+    stdin = "".join(f"{n}={v}\n" for n, v in plain.items())
+    kept = {
+        line.split("=", 1)[0]: line.split("=", 1)[1]
+        for line in _run_step0_pipeline(live_grep, live_sed, stdin).splitlines() if "=" in line
+    }
+    survivors = [n for n in plain if kept.get(n) == plain[n]]
+    if len(survivors) < 2:
+        raise AssertionError(
+            f"step 0's own rule rewrites the value of every but {survivors} of the "
+            f"{len(plain)} plain names {ENV_SAMPLE.relative_to(REPO_ROOT)} defines, so a step that "
+            "snapshots knobs only cannot promise to keep two of them: the knobs-only control's shape "
+            "no longer exists in this sample and the case must be rewritten, not the rule widened")
+    return "^(" + "|".join(survivors[:2]) + ")="
+
+
 def same_line_noise_grep() -> str:
     """The first of the two pipelines the one-line control puts on a single physical line: it greps
     `.env` and writes nothing, so it is no filter. The name it carries is real."""
     return "^(" + defined_names(1, credentials=False)[0] + ")="
 
 
-def _snapshot_step_lines(grep_pattern: str) -> str:
+def _snapshot_step_lines(grep_pattern: str, sed_program: str = SNAPSHOT_STEP_SED) -> str:
     """A snapshot step's four lines - comment, grep, sed, tee into the snapshot file - spelled the
-    way the runbook spells them, so a control can drop one in and see what the reader answers."""
+    way the runbook spells them, so a control can drop one in and see what the reader answers.
+
+    The sed defaults to the withhold-everything program the credential-shaped steps use; the knobs-only
+    control passes step 0's own name rule instead, because a step that promises to keep a knob has to
+    carry a program that keeps it, and `SNAPSHOT_STEP_SED` withholds every value it is handed."""
     return (
         f"{SNAPSHOT_STEP_COMMENT}\n"
         f"grep -E '{grep_pattern}' .env \\\n"
-        f"  | sed -E '{SNAPSHOT_STEP_SED}' \\\n"
+        f"  | sed -E '{sed_program}' \\\n"
         f"  | tee ~/tts_bump_logs/{SNAPSHOT_TARGET}\n")
 
 
-def _snapshot_step_fence(grep_pattern: str) -> str:
+def _snapshot_step_fence(grep_pattern: str, sed_program: str = SNAPSHOT_STEP_SED) -> str:
     """The same step in a fence of its own, which is what a new runbook step looks like."""
-    return "\n```bash\n" + _snapshot_step_lines(grep_pattern) + "```\n\n"
+    return "\n```bash\n" + _snapshot_step_lines(grep_pattern, sed_program) + "```\n\n"
 
 
 def control_step0_filters_cannot_pair_two_blocks() -> None:
@@ -1430,6 +1469,42 @@ def control_credential_only_snapshot_step_is_accepted() -> None:
         raise AssertionError(
             f"appending a credentials-only snapshot step answers {seen}, expected {live + [expected]}: "
             "the step this control hands the guard is not being read, so a pass proves nothing")
+    check_every_snapshot_filter_is_checked(doctored)
+
+
+def control_knob_only_snapshot_step_is_accepted() -> None:
+    """The other shape the conditional probe exists for: a step that snapshots knobs only.
+
+    `check_step0_redaction` reads the marker out of the program under test for
+    `credential_names[0]`, and guards that read with `if credential_names else None`, because a step
+    grepping only plain knobs meets no credential line and has no leakage to decide. Measured
+    2026-12-01, deleting that conditional left this file green at 19/19: the knobs-only shape had no
+    case, so the load-bearing half of the helper was policed by nothing, and the day an operator writes
+    such a step the guard dies with a bare `IndexError` where every neighbour prints a named verdict.
+    This is the mirror of `control_credential_only_snapshot_step_is_accepted`, which covers the shape
+    where the probe *does* run; between them the two shapes the conditional can meet are both in the
+    file, which is what makes removing it a red run rather than a quiet one.
+
+    Like the control it mirrors, it asserts the injected step was read before demanding the guard pass:
+    a success-direction control that only demanded "no exception" would print ok even if the reader
+    stopped seeing the step, and then this case would be reporting on the live document instead."""
+    text = _handoff_text()
+    live = snapshot_filters(text)
+    live_grep, live_sed = step0_filters(text)
+    only_grep = knob_pair_grep()
+    doctored = text + _snapshot_step_fence(only_grep, live_sed)
+    expected = (only_grep, live_sed)
+    seen = snapshot_filters(doctored)
+    if seen != live + [expected]:
+        raise AssertionError(
+            f"appending a knobs-only snapshot step answers {seen}, expected {live + [expected]}: the "
+            "step this control hands the guard is not being read, so a pass proves nothing")
+    credentials, plain = fixture_from_env_sample(only_grep)
+    if credentials or len(plain) != 2:
+        raise AssertionError(
+            f"{only_grep!r} was meant to select two plain knobs and no credential, and the fixture "
+            f"derived from it is credentials={credentials} plain={plain}: the shape this control "
+            "asserts is then not the shape the guard is being handed")
     check_every_snapshot_filter_is_checked(doctored)
 
 
@@ -1903,6 +1978,8 @@ CONTROLS = [
      control_snapshot_filter_naming_no_defined_name_is_rejected),
     ("control: a credential-only snapshot step is accepted",
      control_credential_only_snapshot_step_is_accepted),
+    ("control: a knobs-only snapshot step is accepted",
+     control_knob_only_snapshot_step_is_accepted),
     ("control: a filter added inside the live fence is read as its own command",
      control_snapshot_filters_never_pair_two_commands),
     ("control: step 5 whose boot command lacks the PATH prefix is rejected",
