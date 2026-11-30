@@ -35,6 +35,15 @@ Not moved here (intentionally left at their call sites):
     server itself: device, deploy profile, per-role URLs).
   - Probe / verification / test scripts (probe_*, live_check_*, verify_*,
     test_*), which are dev tools, not the production pipeline.
+
+One exception to that last item, recorded rather than left implicit:
+  - GUARD_SUBPROCESS_TIMEOUT, the bound on the guard suites' own subprocess
+    calls. It is a dev-tool knob, not an LLM or TTS knob, and it lives here
+    because two guard files read it: left at their call sites it would be two
+    literals, which is the absence (one call bounded at 300 s, one at 120 s,
+    one unbounded) that the bound closed on 2026-12-01. centralize-tunables-
+    in-settings wants one home for a knob that has more than one consumer,
+    and this is the project's settings module.
 """
 
 import hashlib
@@ -90,6 +99,12 @@ TTS_TIMEOUT = int(os.environ.get("TTS_TIMEOUT", "600"))
 # nothing at all and had to be killed. A single bounded attempt with no retry: these are local,
 # idempotent reads over fixed input, so a hang is a wedged binary to surface by name, not a transient
 # provider failure to wait out (retry-backoff-and-error-taxonomy's "single failure bubbles up" case).
+# How its value reads, both measured: an empty or non-numeric value aborts this module's import — the
+# same `int()` sharpness every knob here carries, and it reaches the app and the four guard files that
+# import settings, not just the guards; 0 or a negative number is a bound that fires at once rather
+# than "no bound", and a fired bound names both readings (a wedge, or this knob below what the call
+# needs) because a healthy `git` and a healthy `uv` trip it at 0. Importing this module also runs
+# `load_dotenv()` above, so a guard that reads this knob reads the untracked `.env` too.
 GUARD_SUBPROCESS_TIMEOUT = int(os.environ.get("GUARD_SUBPROCESS_TIMEOUT", "300"))
 
 
