@@ -490,6 +490,17 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
 CREDENTIAL_FIXTURE_VALUE = "sk-not-for-the-log-dir"
 PROBE_CREDENTIAL_VALUE = "sk-probe-not-for-the-log-dir"
 
+# The shape both values above belong to, stated once because the rule the value-shape control injects
+# is built from it and its premise is that the values are members of it. Kept apart from the two
+# values, it silently disagrees with them: measured 2026-11-30, spelling the fixture value outside the
+# shape (the sentinel renamed to `not-for-the-log-dir`) left the injected rule matching nothing, the
+# redaction claim correctly reporting all six credentials as copied, and the control red with a
+# message that still recited "every credential line withheld" - a measurement it had never made. The
+# control now computes both halves of that sentence before it trusts them. The spelling has to be one
+# that `sed -E` (which runs the injected rule) and Python `re` (which checks the membership) read the
+# same way.
+CREDENTIAL_VALUE_SHAPE = r"sk-[A-Za-z0-9_-]+"
+
 
 def step0_fixture_stdin(credential_names, plain_names) -> str:
     """The lines step 0's filter is judged on: every credential name carrying a value that must never
@@ -1084,7 +1095,10 @@ def control_a_credential_rule_keyed_on_the_value_shape_is_not_reported_as_a_leak
     keyed on the fixture's own sentinel value withholds every line of the claim's own output and would
     copy every real key in `.env`, and only a probe carrying a different value of that same shape can
     tell that test-tuned spelling from a rule that withholds. Both arms are built from the two
-    constants and the block's own marker text; neither asks about a value invented beside them."""
+    constants, the shape constant and the block's own marker text; neither asks about a value invented
+    beside them. What the first arm claimed as a measurement - every credential withheld, every knob
+    kept - is now computed before the arm runs, so a drift in the shape or in a fixture value names
+    itself instead of reading as a copy the runbook never made."""
     live_grep, live_sed = step0_filters(_handoff_text())
     credentials, plain = fixture_from_env_sample(live_grep)
     if not credentials:
@@ -1093,7 +1107,34 @@ def control_a_credential_rule_keyed_on_the_value_shape_is_not_reported_as_a_leak
             "with no credential line there is no value shape to ask the filter about")
     marker = step0_withheld_placeholder(live_grep, live_sed, credentials[0])
 
-    value_shape_rule = "s/=(sk-[A-Za-z0-9_-]+)$/={}/".format(marker)
+    # Premise 1: the rule arm 1 injects has something to withhold. Both fixture values have to be
+    # members of the shape, or the injected rule rewrites nothing and the claim's honest "these
+    # credentials were copied" answer is reported below as a leak this block never committed.
+    off_shape = [
+        f"{label}={value!r}"
+        for label, value in (("CREDENTIAL_FIXTURE_VALUE", CREDENTIAL_FIXTURE_VALUE),
+                             ("PROBE_CREDENTIAL_VALUE", PROBE_CREDENTIAL_VALUE))
+        if not re.fullmatch(CREDENTIAL_VALUE_SHAPE, value)
+    ]
+    if off_shape:
+        raise AssertionError(
+            f"the rule this control injects withholds values matching {CREDENTIAL_VALUE_SHAPE!r}, and "
+            f"{', '.join(off_shape)} is not such a value: the injected rule would withhold nothing, so "
+            "its first arm cannot tell a withholding filter from a copying one. Either put the value "
+            "back inside the shape or move the shape with it")
+    # Premise 2: the rule leaves the knobs alone. A fixture knob whose own value is key-shaped gets
+    # withheld by that rule, and the claim's "it withholds a knob it must keep" answer would again be
+    # reported below as a copy.
+    defs = env_sample_definitions()
+    shape_knobs = [name for name in plain if re.fullmatch(CREDENTIAL_VALUE_SHAPE, defs[name])]
+    if shape_knobs:
+        raise AssertionError(
+            f"these non-credential fixture values also match {CREDENTIAL_VALUE_SHAPE!r} and the rule "
+            f"this control injects withholds them: {shape_knobs}. Its first arm can only ask about a "
+            "filter that withholds every credential and keeps every knob, so re-point this control at a "
+            "knob set whose values are not key-shaped rather than let it judge a different filter")
+
+    value_shape_rule = "s/=({})$/={}/".format(CREDENTIAL_VALUE_SHAPE, marker)
     try:
         check_step0_redaction(live_grep, value_shape_rule, credentials, plain)
     except AssertionError as exc:
