@@ -114,6 +114,12 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# Running this file as a script puts ITS directory, not the repo root, on `sys.path`, so the root is
+# inserted explicitly before the settings import — the same bootstrap the `scripts/qa` probes use.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from utils.llm_settings import GUARD_SUBPROCESS_TIMEOUT  # noqa: E402
+
 HANDOFF = REPO_ROOT / "docs" / "prerelease_productionize_implementation_handoff.md"
 SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 
@@ -453,14 +459,30 @@ def _run_step0_pipeline(grep_pattern: str, sed_program: str, stdin: str) -> str:
                 f"step 0's {label} contains a single quote, so this guard can no longer read it out "
                 "of the block, which carries both halves inside single quotes: " + repr(value)
             )
-    grep_proc = subprocess.run(
-        ["grep", "-E", grep_pattern], input=stdin, capture_output=True, text=True, check=False)
+    try:
+        grep_proc = subprocess.run(
+            ["grep", "-E", grep_pattern], input=stdin, capture_output=True, text=True, check=False,
+            timeout=GUARD_SUBPROCESS_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(
+            f"step 0's grep ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (pattern "
+            f"{grep_pattern!r}), so the stage is wedged and no value can be called withheld or kept: "
+            "the bound exists so a hung filter still leaves this run a named verdict and a tally "
+            "instead of silence") from exc
     if grep_proc.returncode not in (0, 1):  # grep exits 1 when it matches nothing: a real outcome, not a crash
         raise AssertionError(
             f"step 0's grep did not run (grep pattern {grep_pattern!r}): {grep_proc.stderr.strip()}"
         )
-    sed_proc = subprocess.run(
-        ["sed", "-E", sed_program], input=grep_proc.stdout, capture_output=True, text=True, check=False)
+    try:
+        sed_proc = subprocess.run(
+            ["sed", "-E", sed_program], input=grep_proc.stdout, capture_output=True, text=True,
+            check=False, timeout=GUARD_SUBPROCESS_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(
+            f"step 0's sed ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (program "
+            f"{sed_program!r}), so the stage is wedged and no value can be called withheld or kept: "
+            "the bound exists so a hung filter still leaves this run a named verdict and a tally "
+            "instead of silence") from exc
     if sed_proc.returncode != 0:
         raise AssertionError(
             f"step 0's sed program did not run (exit {sed_proc.returncode}): "

@@ -83,6 +83,15 @@ MAX_DELAY = 10  # Maximum delay in seconds
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "1800"))
 TTS_TIMEOUT = int(os.environ.get("TTS_TIMEOUT", "600"))
 
+# The bound on a guard's own subprocess calls (the runbook filter stages and the `git` / `uv` reads in
+# the dependency guard). One knob, not a per-file literal: an unbounded `subprocess.run` lets one
+# wedged `grep -E` / `sed -E` / `git` hang the guard, its printed tally, and the workflow step that
+# runs it — measured 2026-12-01 with step 0's `sed` replaced by a looping program, the run printed
+# nothing at all and had to be killed. A single bounded attempt with no retry: these are local,
+# idempotent reads over fixed input, so a hang is a wedged binary to surface by name, not a transient
+# provider failure to wait out (retry-backoff-and-error-taxonomy's "single failure bubbles up" case).
+GUARD_SUBPROCESS_TIMEOUT = int(os.environ.get("GUARD_SUBPROCESS_TIMEOUT", "300"))
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Character identification / extraction (was utils/character_extraction_llm.py)

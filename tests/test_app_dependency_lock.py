@@ -132,6 +132,7 @@ import ast
 import os
 import re
 import shutil
+import sys
 import tempfile
 import subprocess
 import tomllib
@@ -139,6 +140,30 @@ from packaging.version import InvalidVersion, Version
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# Run as a script, this file's own directory is what `sys.path` gets, not the repo root, so the root
+# is inserted before the settings import rather than left to the interpreter.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from utils.llm_settings import GUARD_SUBPROCESS_TIMEOUT  # noqa: E402
+
+
+def _subprocess_run(args: list[str], note: str, **kwargs):
+    """Every subprocess this guard runs, bounded by one knob.
+
+    Two of the three calls carried their own literals (`timeout=300` and `timeout=120`) and the third
+    carried nothing at all, so a wedged `git ls-files` hung the guard, its per-case report and the
+    workflow step that runs it — the same silence the runbook guard measured on 2026-12-01 with a
+    looping `sed`. One bound from the central settings module replaces all three spellings; the
+    120 s it loosens only ever decided when a hang surfaced, never what a run answered.
+    """
+    try:
+        return subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True,
+                              timeout=GUARD_SUBPROCESS_TIMEOUT, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(
+            f"{note} ran past GUARD_SUBPROCESS_TIMEOUT={GUARD_SUBPROCESS_TIMEOUT}s (`{' '.join(args)}`"
+            f"), so the process is wedged: a bound is what keeps this run able to name the call that "
+            "never returned instead of printing nothing") from exc
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 LOCK = REPO_ROOT / "uv.lock"
 REQUIREMENTS = REPO_ROOT / "requirements.txt"
@@ -341,8 +366,7 @@ def _uv_export(include_dev: bool) -> dict[str, str]:
     # a CI loop filled it up a session at a time.
     with tempfile.TemporaryDirectory(prefix="audiobook-uv-cache-") as cache_dir:
         env = {**os.environ, "UV_CACHE_DIR": cache_dir}
-        proc = subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True,
-                              timeout=300, env=env)
+        proc = _subprocess_run(args, "the uv export of the locked set", env=env)
     if proc.returncode != 0:
         raise AssertionError(
             f"`{' '.join(args)}` failed ({proc.returncode}): {proc.stderr.strip()[:400] or 'no stderr'}"
@@ -1307,8 +1331,7 @@ def _tracked_python_sources() -> dict[str, tuple[str, str]]:
             "git is not on PATH, so the tracked .py set cannot be listed and the import graph "
             "would be checked against nothing"
         )
-    proc = subprocess.run([git, "ls-files", "-z", "--", "*.py"], cwd=REPO_ROOT,
-                          capture_output=True, text=True, timeout=120)
+    proc = _subprocess_run([git, "ls-files", "-z", "--", "*.py"], "the tracked .py listing")
     if proc.returncode != 0:
         raise AssertionError(
             f"`git ls-files '*.py'` failed ({proc.returncode}): {proc.stderr.strip()[:400]}"
@@ -2018,8 +2041,7 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
     git = shutil.which("git")
     if git is None:
         raise AssertionError("git is not on PATH, so the tracked guard list cannot be read")
-    listing = subprocess.run([git, "ls-files", "-z", "--", "tests"], cwd=REPO_ROOT,
-                             capture_output=True, text=True)
+    listing = _subprocess_run([git, "ls-files", "-z", "--", "tests"], "the tracked guard listing")
     if listing.returncode != 0:
         raise AssertionError(
             f"`git ls-files -- tests` failed ({listing.returncode}): {listing.stderr.strip()[:400]}")
