@@ -1573,6 +1573,25 @@ def _module_level_nodes(tree: ast.Module) -> list[ast.AST]:
     return [node for node in ast.walk(tree) if id(node) not in inside]
 
 
+def _parse_fixture(source: str, name: str) -> ast.Module:
+    """Parse a fixture's own source for the two existence checks in case 8, by name.
+
+    `ast.parse` reports an unparseable string as `<unknown>`, and both call sites sit outside any
+    handler, so a fixture that stopped parsing killed this file with `invalid syntax (<unknown>, line
+    2)`: no case name, no printed tally, and nothing to tell the fail-open placements from the
+    buried-driver sources. The filename goes into `ast.parse` for the traceback a person reads, and the
+    failure is raised as an `AssertionError` naming the fixture, which is the channel the per-case
+    runner reports and the job's step-coverage reader parses. Fail-closed either way; this only decides
+    whether the one message says which fixture broke."""
+    try:
+        return ast.parse(source, filename=name)
+    except SyntaxError as exc:
+        raise AssertionError(
+            f"the {name} fixture source no longer parses ({exc.msg} at line {exc.lineno}), so the "
+            "placement it stands for is no longer demonstrated, and the existence checks below would "
+            "answer about a tree they never read") from exc
+
+
 def _driver_candidate_statements(body: list[ast.stmt]) -> list[ast.stmt]:
     """The statements that can hold this module's driver: the module-level ones, plus the two
     containers a driver legitimately sits inside.
@@ -1840,7 +1859,9 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         # The first half: each source must really hold a runnable driver. Without it the comparison
         # below only records that the walk saw nothing, and a source whose driver had been deleted -
         # or which stopped parsing - saw nothing too, so the fixture would keep reporting a held
-        # contract while it pinned an empty file. This route reuses only the driver marker
+        # contract while it pinned an empty file. Since 2026-11-30 a source that stops parsing is
+        # refused by name before this comparison (`_parse_fixture`), so what this half still has to
+        # catch is a deleted or buried driver. This route reuses only the driver marker
         # (`_has_dunder_main_driver`) and searches every statement outside a function or class body
         # (`_module_level_nodes`), so it asks which drivers the module could actually run and not
         # which placements the shipped walk opens. Measured 2026-11-28: with only
@@ -1848,7 +1869,8 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
         # is the vacuity this half closes.
         driverless = [fail_path for fail_path, fail_source in fail_open_placements.items()
                       if not any(_has_dunder_main_driver(node)
-                                 for node in _module_level_nodes(ast.parse(fail_source)))]
+                                 for node in _module_level_nodes(
+                                     _parse_fixture(fail_source, fail_path)))]
         if driverless:
             raise AssertionError(
                 f"the fail-open fixture {driverless} holds no `if` whose test compares `__name__` to "
@@ -1892,7 +1914,7 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
                 "buried_placements must hold one source per body kind (a `def` and a `class`); it "
                 f"holds {sorted(buried_placements)}")
         for buried_path, buried_source in buried_placements.items():
-            buried_tree = ast.parse(buried_source)
+            buried_tree = _parse_fixture(buried_source, buried_path)
             if not any(_has_dunder_main_driver(node) for node in ast.walk(buried_tree)):
                 raise AssertionError(
                     f"the buried-driver fixture {buried_path} holds no `__main__` test at all, so "
