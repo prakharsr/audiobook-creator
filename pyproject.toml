@@ -287,12 +287,20 @@ environments = ["sys_platform == 'linux'"]
 # textract==1.6.5 pins its own dependencies with `~=`, and this environment has installed
 # newer ones next to it since both pins landed in 0b0b558 (2025-11-15): the image runs
 # six 1.17.0 against textract's `~=1.12.0`, argcomplete 3.6.3 against `~=1.10.0`, and
-# docx2txt 0.9 against `~=0.8`. A resolver refuses that set; `uv pip install --no-deps`
-# never checked it, so the image has shipped it for a year. The overrides record the
-# environment as it actually ships, and for six there is no other choice: imapclient 2.1.0
-# (pulled by extract-msg, on textract's own path) requires six>=1.16.0 on python>3.11, so
-# textract's ceiling and the rest of the image cannot both be satisfied - and argcomplete
-# 1.10 would break pydantic-ai-slim, whose cli extra requires argcomplete>=3.5.0.
+# docx2txt 0.9 against `~=0.8`. Two of the three are collisions: `~=0.8` means `>=0.8,<1.0`,
+# which admits the shipped 0.9, so that override records a placement and not a conflict. The
+# argcomplete one is real and the floor is not textract's alone - argcomplete 1.10 would break
+# pydantic-ai-slim, whose cli extra requires `argcomplete>=3.5.0` (its own installed METADATA,
+# read 2026-12-01). For six the story is thinner than this comment used to tell it: nothing in
+# the locked set asks for a newer six at all. imapclient 2.1.0 (pulled by extract-msg, on
+# textract's own path) declares bare `six`, with no version bound and no marker - its installed
+# METADATA and its registry record agree, both read 2026-12-01 - and python-dateutil 2.9.0.post0
+# asks only `six >=1.5`, so `~=1.12.0` against the installed 1.17.0 is the whole collision and
+# the override's job is to hold the version the image has actually run since 0b0b558 rather than
+# send a resolver back to a 2019 six. The clause this replaces ("imapclient 2.1.0 requires
+# six>=1.16.0 on python>3.11") is what that reading deleted: no declaration, local or upstream,
+# supports it. The set is unsatisfiable either way, and `uv pip install --no-deps` never checked
+# it, so the image has shipped it for a year.
 override-dependencies = [
     "six==1.17.0",
     "argcomplete==3.6.3",
