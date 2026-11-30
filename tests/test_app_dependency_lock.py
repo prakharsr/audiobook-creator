@@ -1576,13 +1576,21 @@ def _module_level_nodes(tree: ast.Module) -> list[ast.AST]:
 def _parse_fixture(source: str, name: str) -> ast.Module:
     """Parse a fixture's own source for the two existence checks in case 8, by name.
 
-    `ast.parse` reports an unparseable string as `<unknown>`, and both call sites sit outside any
-    handler, so a fixture that stopped parsing killed this file with `invalid syntax (<unknown>, line
-    2)`: no case name, no printed tally, and nothing to tell the fail-open placements from the
-    buried-driver sources. The filename goes into `ast.parse` for the traceback a person reads, and the
-    failure is raised as an `AssertionError` naming the fixture, which is the channel the per-case
-    runner reports and the job's step-coverage reader parses. Fail-closed either way; this only decides
-    whether the one message says which fixture broke."""
+    `ast.parse` names an unparseable string `<unknown>`, and both call sites sit outside any handler,
+    so a fixture that stopped parsing reported itself as `expected ':' (<unknown>, line 1)` - measured
+    2026-11-30 with one fixture's `for` line broken, with this helper reverted. The case label and the
+    tally still printed, because `main()` catches every exception per case; what the message could not
+    say was which fixture had stopped parsing, and that a fixture which does not parse no longer
+    demonstrates the placement it stands for. Corrected 2026-11-30 against the runner: this docstring
+    first claimed the file died naming no case and printing no tally, which `main()`'s per-case
+    `except Exception` contradicts, so the defect is a message that points nowhere rather than a run
+    that reports nothing.
+
+    The filename goes into `ast.parse` and the failure is raised as an `AssertionError` naming the
+    fixture, so the same broken source reads "the tests/test_for_driver.py fixture source no longer
+    parses (expected ':' at line 1)" - the channel the per-case runner reports and the job's
+    step-coverage reader parses. Fail-closed either way; this only decides what the one message
+    says."""
     try:
         return ast.parse(source, filename=name)
     except SyntaxError as exc:
