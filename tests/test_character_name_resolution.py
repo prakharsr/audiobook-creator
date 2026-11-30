@@ -52,6 +52,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import asyncio
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -671,11 +672,16 @@ CHAR_ID_ENTRY_POINT = os.path.join(REPO_ROOT, "identify_characters_and_output_bo
 
 
 def _client_constructions_and_llm_names(path):
-    """The `AsyncOpenAI(...)` calls in `path` and the names it imports from
-    `utils.llm_settings`, read from its source (importing the entry point is not an
-    option for a test: it runs `load_dotenv()` and reads the live settings at import,
-    and builds its client there — so the shape is read off the parse tree rather than
-    by running the module).
+    """The `AsyncOpenAI(...)` calls in `path` and the names it binds from
+    `utils.llm_settings`, spelled as that module spells them, read from its source
+    (importing the entry point is not an option for a test: it runs `load_dotenv()` and
+    reads the live settings at import, and builds its client there — so the shape is read
+    off the parse tree rather than by running the module).
+
+    The names come back as `alias.name` rather than `alias.asname or alias.name`: what the
+    callers ask is whether the file holds a copy of a given knob, and an aliased import
+    holds the same copy under letters that question cannot answer. A star import binds
+    every name the module declares, so it counts as holding each of the ones asked about.
 
     The filename is handed to `ast.parse` so that a source that stops parsing
     names the file it failed in rather than raising a bare syntax error."""
@@ -691,12 +697,15 @@ def _client_constructions_and_llm_names(path):
         )
     ]
     imported = {
-        alias.asname or alias.name
+        alias.name
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module or "").endswith("llm_settings")
         for alias in node.names
     }
+    if "*" in imported:
+        imported.discard("*")
+        imported |= {n for n in vars(llm_settings) if n.isupper()}
     return calls, imported
 
 
@@ -969,6 +978,71 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
         "bare `Agent` through")
 
 
+def case27_the_two_readers_behind_cases_25_and_26_keep_their_verdicts():
+    """Case 27: controls for the readers cases 25 and 26 judge with, so that a green case 25 or 26
+    still means the reader distinguishes what it was written to distinguish.
+
+    Case 26's three fixes were each proved by a hand-run mutation and none of them is pinned. An
+    edit that folds "absent" back into "unproven", or that calls a literal holding a `**` unpacking
+    readable, or that takes an import's local spelling for the name the module binds, reddens
+    nothing by itself - it silently changes what cases 25 and 26 answer about the shipped files, and
+    a case that compares the wrong thing reports ok. These fixtures are the shapes themselves,
+    parsed here rather than read out of a shipped file, so the verdict is what is asserted and not
+    whichever file happens to be in the tree today."""
+
+    def kinds(src):
+        """The verdicts the timeout reader reaches for a call spelled `src`."""
+        call = ast.parse(f"client({src})").body[0].value
+        return [kind for kind, _ in _timeout_bindings(call)]
+
+    def imported_names(src):
+        """The settings names the reader reports for a file whose source is `src`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "fixture.py")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            return sorted(_client_constructions_and_llm_names(path)[1])
+
+    for src, expected, why in [
+        ('**{"model": "m"}', ["absent"],
+         "a readable dict literal naming no `timeout` is absence, not proof missing - cases 25 and "
+         "26 read that verdict in opposite directions (the property for a client, the failure for a "
+         "request), so folding the kinds back together silently changes both halves"),
+        ('**{"timeout": 30}', ["timeout"],
+         "a dict literal carrying a `timeout` key is a timeout the call attached to itself - the "
+         "spelling that went green through a reader that looked only at `kw.arg`"),
+        ("**cfg", ["unproven"],
+         "a splat of a name the reader cannot resolve is not absence: an unreadable client is not a "
+         "client proven timeout-free"),
+        ('**{**cfg, "model": "m"}', ["unproven"],
+         'a literal containing a `**` unpacking is not readable either - the unpacked mapping may '
+         "carry the timeout - so it takes the same verdict as a bare-name splat"),
+        ('timeout=30, **{"model": "m"}', ["timeout", "absent"],
+         "one verdict does not overwrite the other: a call that names a timeout and splats a "
+         "readable dict keeps both readings, in the order the call spells them"),
+    ]:
+        got = kinds(src)
+        assert got == expected, f"[case27] client({src}): expected {expected}, got {got} - {why}"
+
+    aliased = imported_names("from utils.llm_settings import LLM_TIMEOUT as T")
+    assert "LLM_TIMEOUT" in aliased, (
+        "[case27] the reader must report the name the module binds, not the file's local spelling: "
+        "`from utils.llm_settings import LLM_TIMEOUT as T` copies the same value and can re-attach "
+        f"it as freely as the plain spelling, so judging the copy by its letters releases the "
+        f"evasion - this is the import-side twin of the `**` splat case 26 closed. Got {aliased}")
+
+    stared = imported_names("from utils.llm_settings import *")
+    assert "LLM_TIMEOUT" in stared, (
+        "[case27] a star import binds whatever the settings module declares, `LLM_TIMEOUT` among it, "
+        f"so it is an import-time copy whether or not the file spells the knob out. Got {stared}")
+
+    through_module = imported_names("from utils import llm_settings")
+    assert "LLM_TIMEOUT" not in through_module, (
+        "[case27] reaching the knob through the module is not an import-time copy, and it is the "
+        "spelling every shipped caller uses - a reader that counted it would redden the shipped "
+        f"tree rather than protect it. Got {through_module}")
+
+
 CASES = [
     ("1 INSERT single candidate -> LLM corrects", case1_insert_single_candidate_llm_corrects),
     ("2 two candidates, disambiguation matches", case2_two_candidates_stub_matches),
@@ -996,6 +1070,8 @@ CASES = [
     ("25 character-ID client carries no timeout of its own", case25_character_id_client_carries_no_timeout_of_its_own),
     ("26 no shipped LLM client carries a timeout, no request runs without one",
      case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_one),
+    ("27 the timeout and import readers keep their verdicts",
+     case27_the_two_readers_behind_cases_25_and_26_keep_their_verdicts),
 ]
 
 
