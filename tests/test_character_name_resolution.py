@@ -875,7 +875,18 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
     as did every sync `OpenAI(...)` construction (`utils/generate_audio_samples.py` is the live one),
     which the old reader did not match at all. Reading every tracked source is what covers a fifth
     entry point the day it lands, and it is also why the non-empty floors below are load-bearing: a
-    reader that stopped matching the shipped spelling would otherwise answer about an empty set."""
+    reader that stopped matching the shipped spelling would otherwise answer about an empty set.
+
+    Two limits, stated here as well as on the board so a reader of the check meets them first. The
+    protection is asymmetric, and the direction is the whole reason for the floors: the openai SDK's
+    own read default (`openai/_constants.py`) is 600 s, below the 1800 s `LLM_TIMEOUT` hands out by
+    default, so a request that stops naming a timeout is cut off mid-call rather than left running
+    long — what this case prevents is a truncation that surfaces as a short answer with nothing in
+    provenance to explain it, not an over-long run. And half 3 checks the `model_settings` keyword's
+    presence, not its value: `model_settings={}` satisfies it, because proving the keyword's value
+    carries a `timeout` means resolving `build_model_settings(...)`, which would be the case
+    re-implementing the settings module instead of reading it. That link is pinned one level up, by
+    case 24, which reddens when `timeout` moves out of what `char_id_fingerprint` hashes."""
     clients, requests, provider_files, agent_files, bare_agents = [], [], set(), set(), []
     sources = _tracked_pipeline_sources()
     for rel in sources:
@@ -950,7 +961,9 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
         f"[case26] {', '.join(bare_agents)}: an `Agent` built with no `model_settings=` carries no "
         "request-level timeout, falls to the client (which half 1 keeps timeout-free) and then to the "
         "openai SDK's own 600 s default - the outcome half 1 exists to prevent, arrived at from the "
-        "other side. Settings passed positionally, or only at `agent.run(..., model_settings=...)`, "
+        "other side. The keyword's presence is what is checked, not that its value carries a "
+        "`timeout` key — `model_settings={}` passes, and case 24 is what holds the value's side. "
+        "Settings passed positionally, or only at `agent.run(..., model_settings=...)`, "
         "count as missing here: a keyword this case does not look at is not proof that the run names "
         "a timeout, and an author who needs that spelling widens the reader rather than passing a "
         "bare `Agent` through")
