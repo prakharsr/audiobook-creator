@@ -1236,8 +1236,10 @@ def defined_names(count: int, *, credentials: bool) -> list[str]:
 # computed at import: the name lists come from the sample, and the five constants made a sample that
 # had lost its credential-shaped names an import traceback — no `ok`, no `FAIL`, no printed tally,
 # only `this file needs 2 credential name(s) …` — although this file's whole report is one line per
-# case plus a tally, and the guard workflow's step-coverage reader wants that tally (measured
-# 2026-11-30). The fail-closed floor inside `defined_names` is the right choice and stays; only the
+# case plus a tally, which is how a run names the several things a renamed knob family broke instead
+# of one traceback about the first (the guard workflow keys on this script's exit code, which an
+# import failure already reddened — what the move buys is the per-case report, not the verdict).
+# The fail-closed floor inside `defined_names` is the right choice and stays; only the
 # place it fires moved, so a starved sample now reddens the cases that need the names and still
 # answers about everything else.
 
@@ -1259,10 +1261,12 @@ def cross_block_decoy_grep() -> str:
 
 
 def credential_pair_grep() -> str:
-    """A grep selecting exactly two credential names `.env_sample` defines. Two controls inject a step
-    keyed on it — the credential-only step (the shape of "prove no key reached the log") and the
-    one-line and quoted-joiner fixtures' snapshot pipeline — and both want the same class of step, so
-    one derivation rather than two spellings of it."""
+    """A grep selecting exactly two credential names `.env_sample` defines. Three controls inject a
+    step keyed on it — `control_credential_only_snapshot_step_is_accepted` (the shape of "prove no key
+    reached the log"), `control_snapshot_pipelines_on_one_line_are_read_apart` and
+    `control_a_joiner_inside_a_quoted_program_does_not_split`, both of which append a snapshot
+    pipeline — and all three want the same class of step, so one derivation rather than three
+    spellings of it."""
     return "^(" + "|".join(defined_names(2, credentials=True)) + ")="
 
 
