@@ -808,6 +808,37 @@ def _tracked_pipeline_sources():
                   if p and not p.startswith("tests" + os.sep))
 
 
+def _tts_endpoint_names():
+    """The settings module's audio-engine endpoint variable names.
+
+    `utils.llm_settings` names a text-LLM endpoint `*_LLM_BASE_URL` and an audio-engine endpoint with
+    `TTS` in the name, so the split is read from that module's own namespace rather than from a list
+    this file keeps by hand: `centralize-tunables-in-settings` puts the names in one place, and an
+    endpoint added or renamed there moves the split with it. Anything that ends `_BASE_URL` and does
+    not mention TTS is on the LLM side, which is the fail-closed side — a `_BASE_URL` naming neither
+    engine is judged by half 1 rather than excused.
+    """
+    return frozenset(
+        n for n in vars(llm_settings)
+        if n.endswith("_BASE_URL") and not n.startswith("_") and "TTS" in n)
+
+
+_TTS_ENDPOINT_NAMES = _tts_endpoint_names()
+
+
+def _is_llm_client(base):
+    """Whether a client built on `base` (the `ast.unparse`d `base_url` keyword) is in half 1's class.
+
+    Only a client built directly on a settings name the split calls TTS is out. Everything else is in
+    — an LLM endpoint name, a variable this case cannot place, a computed or literal URL, and no
+    `base_url` keyword at all — because half 1 forbids a second copy of `LLM_TIMEOUT` on a client, and
+    an unplaceable endpoint is not evidence that the copy is audio-side.
+    """
+    if not base:
+        return True
+    return base.split(".")[-1].strip() not in _TTS_ENDPOINT_NAMES
+
+
 def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_one():
     """Case 26: case 25's property across the whole class of shipped LLM clients, not the one entry
     point that was booked. Deferred item (d) closed
@@ -832,12 +863,19 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
          reported ok on a half that compared nothing. The floor below is what makes this half's
          emptiness mean "no bare Agent" rather than "no Agent read".
 
-    A client is in class by the `base_url` it is built with: a name containing `_LLM_BASE_URL` is in,
-    anything else is out (today one client built on `TTS_BASE_URL`, whose knob is `TTS_TIMEOUT` and
-    which the fingerprint never reads), and a construction with no readable `base_url` counts as in
-    rather than skipped. Reading every tracked source is what covers a fifth entry point the day it
-    lands, and it is also why the non-empty floor below is load-bearing: a reader that stopped
-    matching the shipped spelling would otherwise answer about an empty set."""
+    A client is in class by what its `base_url` names, resolved against the settings module's own
+    endpoint variables (see `_tts_endpoint_names`): only a client built on a name settings spells as
+    an audio-engine endpoint is out — today `generate_audiobook.py` and
+    `utils/generate_audio_samples.py`, whose knob is `TTS_TIMEOUT`, a different declaration, and which
+    the character-ID fingerprint never reads. Everything else is in, including a variable this case
+    cannot place, a computed or literal URL, and no `base_url` keyword at all. The gate used to ask
+    whether the keyword's source text contained `_LLM_BASE_URL`, which released a client built on a
+    renamed LLM variable without a murmur: measured 2026-12-01,
+    `AsyncOpenAI(base_url=OTHER_URL, timeout=30)` in a shipped source sat outside the case entirely,
+    as did every sync `OpenAI(...)` construction (`utils/generate_audio_samples.py` is the live one),
+    which the old reader did not match at all. Reading every tracked source is what covers a fifth
+    entry point the day it lands, and it is also why the non-empty floors below are load-bearing: a
+    reader that stopped matching the shipped spelling would otherwise answer about an empty set."""
     clients, requests, provider_files, agent_files, bare_agents = [], [], set(), set(), []
     sources = _tracked_pipeline_sources()
     for rel in sources:
@@ -853,9 +891,9 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
                 continue
             fn = node.func
             name = getattr(fn, "id", None) or getattr(fn, "attr", None)
-            if name == "AsyncOpenAI":
+            if name in ("AsyncOpenAI", "OpenAI"):
                 base = next((ast.unparse(kw.value) for kw in node.keywords if kw.arg == "base_url"), "")
-                if not base or "_LLM_BASE_URL" in base:
+                if _is_llm_client(base):
                     clients_here.append((rel, node))
             elif name == "create" and isinstance(fn, ast.Attribute) and ast.unparse(fn).endswith(
                     "chat.completions.create"):
@@ -869,6 +907,12 @@ def case26_no_shipped_llm_client_carries_a_timeout_and_no_request_runs_without_o
         if clients_here:
             imported = _client_constructions_and_llm_names(path)[1]
             clients.extend((rel, node, imported) for rel, node in clients_here)
+
+    assert _TTS_ENDPOINT_NAMES, (
+        "[case26] utils.llm_settings exposes no `*TTS*_BASE_URL` name, so nothing can be recognised as "
+        "an audio-engine client and half 1 would judge the shipped TTS clients against `LLM_TIMEOUT` — "
+        "their knob is `TTS_TIMEOUT`, a separate declaration the fingerprint does not read. That is an "
+        "endpoint rename in settings, not a defect in the files this case then names")
 
     assert clients and requests and provider_files and agent_files, (
         f"[case26] read {len(clients)} LLM client(s), {len(requests)} raw completion request(s), "
