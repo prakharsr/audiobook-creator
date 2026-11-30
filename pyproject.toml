@@ -295,12 +295,19 @@ environments = ["sys_platform == 'linux'"]
 # the locked set asks for a newer six at all. imapclient 2.1.0 (pulled by extract-msg, on
 # textract's own path) declares bare `six`, with no version bound and no marker - its installed
 # METADATA and its registry record agree, both read 2026-12-01 - and python-dateutil 2.9.0.post0
-# asks only `six >=1.5`, so `~=1.12.0` against the installed 1.17.0 is the whole collision and
-# the override's job is to hold the version the image has actually run since 0b0b558 rather than
-# send a resolver back to a 2019 six. The clause this replaces ("imapclient 2.1.0 requires
-# six>=1.16.0 on python>3.11") is what that reading deleted: no declaration, local or upstream,
-# supports it. The set is unsatisfiable either way, and `uv pip install --no-deps` never checked
-# it, so the image has shipped it for a year.
+# asks only `six >=1.5`, so textract's `~=1.12.0` against the 1.17.0 is the whole collision. What
+# that collision does and does not need from this file is worth stating exactly: `six==1.17.0` is
+# already a direct requirement above, so the version is pinned with or without this entry, and
+# what the entry adds is that no ceiling reaches the graph - an override replaces every
+# requirement for the named package, so textract's `~=1.12.0` (which means `>=1.12.0,<1.13.0`,
+# sharing no version with 1.17.0) stops making the set unsatisfiable. This comment used to
+# justify the version with "imapclient 2.1.0 requires six>=1.16.0 on python>3.11", and the
+# correction is narrower than that deletion: the floor exists, verbatim as
+# `six>=1.16.0; python_version > "3.11"` in the installed vllm METADATA and in the 0.34.0 registry
+# record (both read 2026-12-01), and this file had simply attached vllm's declaration to
+# imapclient. It binds nothing resolved here, because this environment keeps vllm out on purpose;
+# it is a reason not to read the absence of a six floor in this set as a fact about the whole
+# image. `uv pip install --no-deps` never checked the set, so it has shipped for a year.
 override-dependencies = [
     "six==1.17.0",
     "argcomplete==3.6.3",
