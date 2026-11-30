@@ -483,6 +483,45 @@ def step0_fixture_stdin(credential_names, plain_names) -> str:
     )
 
 
+def step0_withheld_placeholder(sed_program: str) -> str:
+    """What step 0's own `sed` writes in place of a credential value, read by running that program.
+
+    The marker's text is not a fact the redaction claim needs: what the claim decides is that the value
+    does not survive the filter. Two places compared the snapshot against a hand-written
+    `<value withheld>`, so an operator who reworded the marker got red cases whose messages said values
+    were being copied into `~/tts_bump_logs/` in cleartext - the opposite of a block that withholds,
+    under a different word. Reading the marker here costs that exact string as a pinned fact inside the
+    claim and keeps the failure that matters: a program that writes the value back is named by this
+    helper, with the text it wrote.
+
+    The probe carries its own secret and its own name rather than reading the marker off the claim's
+    already-produced output, because the claim feeds every credential the same sentinel value: a block
+    that copied all six in cleartext and a block that withholds all six under one marker answer
+    identically that way, and only a probe whose secret no output line should contain tells them apart.
+    It runs under the committed block's own grep, not the caller's, because the marker is a property of
+    the `sed` program: a control that hands this helper an injected snapshot step while selecting two
+    invented names is still asking what that program writes for a credential line."""
+    secret = "probe-secret-not-for-the-log-dir"
+    probe_name = "PROBE_CREDENTIAL_KEY"
+    block_grep, _ = step0_filters(_handoff_text())
+    lines = _run_step0_pipeline(block_grep, sed_program, f"{probe_name}={secret}\n").splitlines()
+    if not lines:
+        raise AssertionError(
+            f"step 0's filter wrote nothing for a credential-shaped line it was given (grep "
+            f"{block_grep!r}, sed {sed_program!r}): the marker cannot be read, so no value can be "
+            "called withheld or copied")
+    name, _, value = lines[0].partition("=")
+    if name != probe_name:
+        raise AssertionError(
+            f"step 0's filter rewrote the name of the line it was given ({lines[0]!r}), so the snapshot "
+            f"would not record which knob {probe_name} belongs to")
+    if secret in value:
+        raise AssertionError(
+            f"step 0's own replacement kept the probe's secret ({lines[0]!r}), so there is no marker to "
+            "read: the block writes credential values into ~/tts_bump_logs/ verbatim")
+    return value
+
+
 def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_names) -> None:
     defs = env_sample_definitions()
     stdin = step0_fixture_stdin(credential_names, plain_names)
@@ -515,12 +554,17 @@ def check_step0_redaction(grep_pattern, sed_program, credential_names, plain_nam
             "copied into it, so this run says nothing about whether the rule that withholds them is "
             f"wide enough (the filter kept {len(out)} of {len(stdin.splitlines())} line(s))")
 
-    leaked = [name for name in credential_names if "<value withheld>" not in out[name]]
+    # The marker is read from the program under test, not copied in this file, so rewording it in the
+    # runbook moves the claim with it instead of reddening it for the wrong reason. Equality, because
+    # the block replaces the whole value.
+    placeholder = step0_withheld_placeholder(sed_program)
+    leaked = [name for name in credential_names if out[name] != placeholder]
     if leaked:
         raise AssertionError(
-            f"step 0 would copy these credential values into ~/tts_bump_logs/: {leaked} - that "
-            "snapshot is read back by agent sessions and lives beside the repo's log dir"
-        )
+            f"step 0 would copy these credential values into ~/tts_bump_logs/: {leaked} - the block's "
+            f"own marker is {placeholder!r} and those names arrived as "
+            f"{[out[name] for name in leaked]}; that snapshot is read back by agent sessions and lives "
+            "beside the repo's log dir")
 
     redacted = [name for name in plain_names if out.get(name) != defs[name]]
     if redacted:
@@ -878,6 +922,64 @@ def control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak() -> None:
                 f"{label} passed claim 1, which then compared nothing at all")
 
 
+def control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy() -> None:
+    """Renaming step 0's marker is a wording change in the runbook, not a copy into the log dir.
+
+    The redaction claim and the shape control used to compare against a hand-written
+    `<value withheld>`, so an operator who reworded the marker got red cases whose messages said
+    credential values were being copied into `~/tts_bump_logs/` in cleartext - the opposite of what a
+    block that withholds, under a different word, does. Both directions are held here: a reworded marker
+    has to pass the claim, and a program that writes the secret back has to redden naming the text it
+    wrote, which is what stops reading the marker from the block turning claim 1 into a comparison that
+    cannot fail. The marker string the block ships is then pinned once, in the demand below, and not
+    inside the claim."""
+    live_grep, live_sed = step0_filters(_handoff_text())
+    credentials, plain = fixture_from_env_sample(live_grep)
+    marker = step0_withheld_placeholder(live_sed)
+    if marker != "<value withheld>":
+        raise AssertionError(
+            f"step 0's marker, read from the block, is {marker!r} and not the `<value withheld>` the "
+            "runbook's step-0 comment tells the operator to look for. The claim follows the block now, "
+            "so restate that comment's wording in its own terms rather than re-pin this line to "
+            "whatever the block happens to write")
+    for renamed in ("<redacted-in-the-snapshot>", "<withheld-for-the-log-dir>"):
+        try:
+            check_step0_redaction(live_grep, live_sed.replace(marker, renamed), credentials, plain)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"a block that withholds under the marker {renamed!r} was reported as a copy: "
+                f"{exc}") from exc
+    # A program that rewrites nothing: the fixture's credential values reach the log dir verbatim, and
+    # the probe's own secret is what has to surface, since no fixture name can be a marker here.
+    try:
+        check_step0_redaction(live_grep, "s/$//", credentials, plain)
+    except AssertionError as exc:
+        if "probe-secret-not-for-the-log-dir" not in str(exc):
+            raise AssertionError(
+                "a filter that writes the value back reddened without naming what it wrote: "
+                f"{exc}") from exc
+    else:
+        raise AssertionError(
+            "step 0 under a filter that rewrites nothing (`s/$//`) passed the redaction claim, so "
+            "reading the marker from the block compares nothing")
+    # The collision the probe's distinct secret exists for: a program that writes one uniform text for
+    # every value, and that text happens to be a value the filter was just shown. Read off the claim's
+    # own output this is indistinguishable from a marker - every credential answers the same string -
+    # and only the probe line tells a withheld value from a copied one.
+    collision_sed = "s/=.*/=probe-secret-not-for-the-log-dir/"
+    try:
+        check_step0_redaction(live_grep, collision_sed, credentials, plain)
+    except AssertionError as exc:
+        if "probe-secret-not-for-the-log-dir" not in str(exc):
+            raise AssertionError(
+                f"the marker collided with the probe's own secret ({collision_sed!r}) and the failure "
+                f"named nothing about it: {exc}") from exc
+    else:
+        raise AssertionError(
+            f"step 0 under {collision_sed!r} wrote the probe's secret in place of every value and the "
+            "claim passed, so the marker read from the block was a value, not a marker")
+
+
 SNAPSHOT_STEP_COMMENT = "# 7. the operator's own check that no key-shaped value reaches the log"
 SNAPSHOT_STEP_SED = "s/=.*/=<value withheld>/"
 
@@ -1137,7 +1239,8 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     stdin = (f"{knob}=plain\n  {knob}=indented\nexport {knob}=exported\n"
              f"{credential}=real-value\n  {credential}=real-value\n")
     kept = _run_step0_pipeline(live_grep, live_sed, stdin).splitlines()
-    if kept != [f"{knob}=plain", f"{credential}=<value withheld>"]:
+    marker = step0_withheld_placeholder(live_sed)
+    if kept != [f"{knob}=plain", f"{credential}={marker}"]:
         raise AssertionError(
             f"step 0's filter answered {kept} for the three spellings dotenv all honours; the shape it "
             f"selects is `{live_grep}`, so only the column-0 lines belong in the snapshot - and an "
@@ -1502,6 +1605,8 @@ CONTROLS = [
     ("control: narrowed grep prefix list is rejected", control_narrower_grep_loses_knobs),
     ("control: a filter that cannot write the snapshot is named, not called a leak",
      control_a_dead_filter_is_reported_as_a_dead_filter_not_a_leak),
+    ("control: rewording the snapshot marker is not a cleartext copy",
+     control_a_reworded_snapshot_marker_is_not_reported_as_a_cleartext_copy),
     ("control: filter halves are never taken from two fenced blocks",
      control_step0_filters_cannot_pair_two_blocks),
     ("control: a reworded comment line does not move the extraction",
