@@ -1062,12 +1062,29 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     # grep widened to `[A-Za-z0-9_]` matched this control on all 64 names (measured 2026-11-28) while
     # the two sides had stopped keying on one class: the widened grep hands a `guard_shape_e_api_key=`
     # line to a `sed` anchored on upper case, which has no credential rule to withhold it with, so the
-    # secret goes into `~/tts_bump_logs/` in cleartext with the whole file green. That argument needs
-    # the lower-case name to be one an app reader would honour, and the comparison further down reads
-    # only `.env_sample`, whose names are all upper case, so the probe is fed to the parser too.
-    shape_probe = ("GUARD_SHAPE_A=plain\n  GUARD_SHAPE_B=indented\n"
-                   "export GUARD_SHAPE_C=exported\nGUARD_SHAPE_D = spaced\n"
-                   "guard_shape_e_api_key=lowercase\n")
+    # secret goes into `~/tts_bump_logs/` in cleartext with the whole file green - that last link is
+    # pinned below rather than argued, because widening the shipped `sed`'s credential words to cover
+    # lower case left all five claims and every control green (measured 2026-11-28) while the comment
+    # and the board still promised the cleartext. That argument needs the lower-case name to be one an
+    # app reader would honour, and the comparison further down reads only `.env_sample`, whose names
+    # are all upper case, so the probe is fed to the parser too.
+    #
+    # Each arm is written once, as (spelling, name, value) with the line built from the parts: the
+    # probe text, the names the parser is expected to return and the values it is expected to return
+    # all come from this one list, so rewording an arm's value moves its own expectation and leaves no
+    # second literal behind to blame the parser for agreeing with the probe (measured 2026-11-28, when
+    # the expected value sat beside the probe as its own copy and rewording the arm printed "parsed as
+    # 'guard-secret', not its written value" - the parse answering exactly as written, and the
+    # operator sent to python-dotenv for a test that had two copies of one fact).
+    shape_probe_arms = [
+        ("{name}={value}", "GUARD_SHAPE_A", "plain"),
+        ("  {name}={value}", "GUARD_SHAPE_B", "indented"),
+        ("export {name}={value}", "GUARD_SHAPE_C", "exported"),
+        ("{name} = {value}", "GUARD_SHAPE_D", "spaced"),
+        ("{name}={value}", "guard_shape_e_api_key", "lowercase"),
+    ]
+    shape_probe_lines = [spell.format(name=n, value=v) for spell, n, v in shape_probe_arms]
+    shape_probe = "".join(f"{line}\n" for line in shape_probe_lines)
     probe_grep = sorted({line.split("=", 1)[0] for line in
                          _run_step0_pipeline(live_grep, "s/$//", shape_probe).splitlines()})
     probe_reader = sorted({name for name, _ in ENV_DEFINITION_RE.findall(shape_probe)})
@@ -1079,14 +1096,34 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
             "snapshot into a "
             "cleartext copy (grep wider) or a record missing a live knob (grep narrower) with every "
             "case green.")
+    # The lower-case credential name through the filter that ships, with the grep widened to the class
+    # the comment above says would select it: the `sed` keeps the whole line, which IS the cleartext
+    # the comment promises. Pinning it here is what notices if the `sed` side ever moves.
+    lower_arms = [(spell.format(name=n, value=v), n, v)
+                  for spell, n, v in shape_probe_arms if not n.isupper()]
+    if len(lower_arms) != 1:
+        raise AssertionError(
+            f"this control needs exactly one lower-case arm in `shape_probe_arms` and found "
+            f"{[a[1] for a in lower_arms]}: the character-class argument above and the cleartext check "
+            "below are both about that one arm, so re-point them rather than let them compare nothing")
+    lower_arm = lower_arms[0]
+    widened = _run_step0_pipeline("[A-Za-z0-9_]+=", live_sed, f"{lower_arm[0]}\n").splitlines()
+    if widened != [lower_arm[0]]:
+        raise AssertionError(
+            f"run with the grep widened to `[A-Za-z0-9_]+=`, the shipped filter {live_sed!r} answered "
+            f"{widened} for the lower-case credential arm {lower_arm[0]!r}, expected "
+            f"[{lower_arm[0]!r}]: the argument above - and the board's cleartext trade - rests on that "
+            "`sed` being anchored on upper case and therefore having no rule to withhold a lower-case "
+            "credential name. If it gained one, say so here and narrow the comment and the board line, "
+            "because the cleartext they describe would no longer be what the step does.")
     # The parser's answer over the same probe. The label of this control claims `python-dotenv`
     # honours every spelling the probe carries, lower case included, and the leak argument above
-    # rests on that claim; until 2026-11-28 the only parser comparison in this control was over
-    # `.env_sample`, whose 64 names are all upper case, so nothing held the lower-case half. The
+    # rests on that claim; until 2026-11-28 no parser input in this control carried a lower-case name
+    # (the stdin above is parsed for one knob's value, and the name-set comparison further down reads
+    # `.env_sample`, whose 64 names are all upper case), so nothing held the lower-case half. The
     # claim held here is the weaker one the argument actually needs - the parser returns every name
     # the probe defines, which is strictly more than the grep or the reader can select.
-    probe_names = {"GUARD_SHAPE_A", "GUARD_SHAPE_B", "GUARD_SHAPE_C", "GUARD_SHAPE_D",
-                   "guard_shape_e_api_key"}
+    probe_names = {name for _, name, _ in shape_probe_arms}
     probe_parsed = dotenv_values(stream=StringIO(shape_probe))
     if set(probe_parsed) != probe_names:
         raise AssertionError(
@@ -1099,11 +1136,16 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
             "name the parser does not return pins an input nothing reads, and an arm the parser "
             "returns under another name means the probe no longer writes what this control thinks it "
             "writes.")
-    if probe_parsed.get("guard_shape_e_api_key") != "lowercase":
+    written_values = {name: value for _, name, value in shape_probe_arms}
+    wrong_values = {n: probe_parsed.get(n) for n, v in written_values.items()
+                    if probe_parsed.get(n) != v}
+    if wrong_values:
         raise AssertionError(
-            f"the lower-case arm parsed as {probe_parsed.get('guard_shape_e_api_key')!r}, not its "
-            "written value, so it is not demonstrating a name the reader honours and the character "
-            "class it pins is an empty one.")
+            f"this control writes the arms as {written_values} and `python-dotenv` answers "
+            f"{wrong_values}: the parse disagrees with what the probe literally says. The expectation "
+            "is the probe's own arm list, so a reworded arm moves it and a failure here is the parser "
+            "reading an arm differently - which for the lower-case arm is the arm the cleartext-leak "
+            "argument rests on.")
     parser_names = set(dotenv_values(ENV_SAMPLE))
     parser_only = sorted(parser_names - set(defs))
     reader_blind = sorted(set(defs) - parser_names)
