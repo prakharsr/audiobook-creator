@@ -37,10 +37,14 @@ from utils.llm_settings import (
     CHARACTER_IDENTIFICATION_LLM_MODEL_NAME,
 )
 
-# No `timeout=` here on purpose: every request through this client carries its own
-# (utils/llm_utils.build_model_settings, whose value char_id_fingerprint hashes), and
-# a client-level timeout would be a second, import-time copy of LLM_TIMEOUT that
-# silently becomes the live timeout for any request added without model_settings.
+# No `timeout=` here on purpose: every request that leaves through this client already names
+# its own - the four character-ID runs pass model_settings (utils/llm_utils.build_model_settings,
+# whose value char_id_fingerprint hashes), and the health check below goes through
+# check_if_llm_is_up, which passes its own request-level timeout read through the module. So a
+# client-level timeout would be a second, import-time copy of LLM_TIMEOUT, live only for a request
+# that carries neither. Such a request now runs at the openai SDK's own default (600 s read, 2
+# retries) rather than at LLM_TIMEOUT - shorter than the knob the operator sets, and named by no
+# fingerprint and by no run's provenance.
 # tests/test_character_name_resolution.py case 25 holds this shape.
 async_openai_client = AsyncOpenAI(base_url=CHARACTER_IDENTIFICATION_LLM_BASE_URL, api_key=CHARACTER_IDENTIFICATION_LLM_API_KEY)
 model_name = CHARACTER_IDENTIFICATION_LLM_MODEL_NAME

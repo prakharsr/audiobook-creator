@@ -670,8 +670,10 @@ CHAR_ID_ENTRY_POINT = os.path.join(REPO_ROOT, "identify_characters_and_output_bo
 
 def _client_constructions_and_llm_names(path):
     """The `AsyncOpenAI(...)` calls in `path` and the names it imports from
-    `utils.llm_settings`, read from its source (the entry point is a script that
-    connects on import, so the shape is checked as text, not by running it).
+    `utils.llm_settings`, read from its source (importing the entry point is not an
+    option for a test: it runs `load_dotenv()` and reads the live settings at import,
+    and builds its client there — so the shape is read off the parse tree rather than
+    by running the module).
 
     The filename is handed to `ast.parse` so that a source that stops parsing
     names the file it failed in rather than raising a bare syntax error."""
@@ -707,12 +709,14 @@ def case25_character_id_client_carries_no_timeout_of_its_own():
     A client-level timeout is a second value for that one knob, and the two
     differ in *when* they are read: `utils.llm_utils` deliberately reads
     `LLM_TIMEOUT` through the module (its comment states why), while an
-    import-time copy in a caller freezes the value at import. Today the copy is
-    inert because every request through this client passes `model_settings`,
-    whose request-level timeout wins - so the case holds the shape that keeps it
-    inert: the day a call is added without `model_settings`, the live timeout is
-    the client's, and it is a number no fingerprint ever hashed and no run's
-    provenance can name.
+    import-time copy in a caller freezes the value at import. Today the copy would
+    be inert because every request through this client already names its own
+    timeout - the four character-ID runs through `model_settings`, whose
+    request-level timeout wins, and the health check through the request-level
+    `timeout=` `check_if_llm_is_up` passes itself - so the case holds the shape
+    that keeps it inert. A request carrying neither now runs at the openai SDK's
+    own default (600 s read, 2 retries), not at `LLM_TIMEOUT`: also unhashed, also
+    unnamed in provenance, and shorter than what the operator set.
 
     Both halves are needed. Deleting only the `timeout=` keyword leaves a bound
     `LLM_TIMEOUT` that a later edit can re-attach anywhere in the file; deleting
@@ -723,12 +727,14 @@ def case25_character_id_client_carries_no_timeout_of_its_own():
         f"[case25] {os.path.basename(CHAR_ID_ENTRY_POINT)} builds no AsyncOpenAI client, so this case "
         "is reporting ok on nothing - re-point it at wherever that client is constructed now")
     for call in calls:
-        kwargs = {kw.arg for kw in call.keywords if kw.arg}
-        assert "timeout" not in kwargs, (
-            f"[case25] line {call.lineno}: the character-ID client carries timeout={sorted(kwargs)} "
-            "of its own, which is a second binding of LLM_TIMEOUT read at import time beside the "
-            "request-level one the fingerprint hashes - and the one that becomes live for any request "
-            "added without model_settings")
+        timeouts = [ast.unparse(kw.value) for kw in call.keywords if kw.arg == "timeout"]
+        assert not timeouts, (
+            f"[case25] line {call.lineno}: the character-ID client carries a timeout of its own "
+            f"(timeout={', '.join(timeouts)}), a second value for the one knob whose declaration is "
+            "utils.llm_settings.LLM_TIMEOUT and is read at import time here, beside the request-level "
+            "one the fingerprint hashes - and the one that becomes live for any request carrying "
+            "neither. `AsyncOpenAI` takes timeout as a keyword-only argument, so watching the "
+            "keywords is enough to catch it")
     assert "LLM_TIMEOUT" not in imported, (
         "[case25] the character-ID entry point imports LLM_TIMEOUT from utils.llm_settings, an "
         "import-time copy of a knob whose single declaration is read through the module elsewhere: "
