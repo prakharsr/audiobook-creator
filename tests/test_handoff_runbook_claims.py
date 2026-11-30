@@ -1294,12 +1294,14 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
     text = _handoff_text()
     live_grep, live_sed = step0_filters(text)
     defs = env_sample_definitions()
-    knob = "TTS_MODEL"
-    credential = next((n for n in defs if CREDENTIAL_NAME_RE.match(n)), None)
-    if knob not in defs or credential is None:
-        raise AssertionError(
-            f"this control needs `{knob}` and at least one credential name in `.env_sample` and found "
-            f"{knob in defs}, {credential!r}: re-point it rather than let it report ok on nothing")
+    # Both names come from `defined_names`, taken here rather than at import: this control demonstrates
+    # a *shape*, so which plain knob and which credential it writes is not a fact it needs, and a
+    # hand-picked `TTS_MODEL` made an unrelated rename in `.env_sample` redden it on its own floor
+    # (measured 2026-11-30: renaming that knob left this control answering "re-point it rather than let
+    # it report ok on nothing" with the shape untouched). `defined_names` also refuses a sample with too
+    # few names, which is the same floor the old local check carried, in the one place that holds it.
+    knob = defined_names(1, credentials=False)[0]
+    credential = defined_names(1, credentials=True)[0]
     stdin = (f"{knob}=plain\n  {knob}=indented\nexport {knob}=exported\n"
              f"{credential}=real-value\n  {credential}=real-value\n")
     kept = _run_step0_pipeline(live_grep, live_sed, stdin).splitlines()
@@ -1310,14 +1312,16 @@ def control_definitions_outside_the_plain_shape_are_invisible_to_both_sides() ->
             f"selects is `{live_grep}`, so only the column-0 lines belong in the snapshot - and an "
             "indented credential reaching the sed would be copied there in cleartext")
     # The shadowing pair, on the input this control already writes. Both answers are pinned so the
-    # direction the runbook and `docs/decisions.md` entry 13 tell the operator stays true: dotenv
-    # takes the last spelling, the snapshot keeps the first, and nothing else here says so.
+    # direction the runbook and `docs/decisions.md`'s entry on step 0's snapshot filter (under its "The
+    # operator's evidence trail" heading, which holds that entry alone) tell the operator stays true:
+    # dotenv takes the last spelling, the snapshot keeps the first, and nothing else here says so.
     app_value = dotenv_values(stream=StringIO(stdin)).get(knob)
     if app_value != "exported" or f"{knob}=plain" not in kept:
         raise AssertionError(
             f"for {stdin!r} the app reads {app_value!r} where the snapshot keeps "
-            f"{[ln for ln in kept if ln.startswith(knob)]}. Step 0's comment and `docs/decisions.md` "
-            "entry 13 state that gap in one direction (a missing knob) while the render actually "
+            f"{[ln for ln in kept if ln.startswith(knob)]}. Step 0's comment and the `docs/decisions.md` "
+            "entry on step 0's snapshot filter state that gap in one direction (a missing knob) while "
+            "the render actually "
             "prefers the later spelling, so whichever side moved, the sentence that tells the operator "
             "what to read out of the snapshot has to move with it")
     sample_text = ENV_SAMPLE.read_text(encoding="utf-8")
