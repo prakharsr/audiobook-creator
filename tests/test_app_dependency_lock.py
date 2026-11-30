@@ -144,21 +144,23 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # is inserted before the settings import rather than left to the interpreter.
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-# The settings import is where this guard stops being hermetic, stated here because nothing else in the
-# file shows it: `utils/llm_settings.py` calls `load_dotenv()` at import, so a name in the developer's
-# untracked `.env` is already in `os.environ` when this file starts its own work, and `_uv_export` below
-# builds its child env as `{**os.environ, "UV_CACHE_DIR": …}` — so a `UV_*` name in that `.env` reaches
-# the very export this guard compares against `requirements.txt`. One more input to the file whose whole
-# job is the pinned environment, invisible to anyone reading the comparison. Left as a named coupling
-# rather than a fix, and the inertness is now measured: exporting `UV_INDEX_URL`, `UV_EXCLUDE_NEWER` and
-# `UV_HTTP_TIMEOUT` over the same `uv export --frozen` (the PATH's uv, 0.8.11 on 2026-12-01, which is
-# the binary `shutil.which("uv")` hands this guard) wrote 925 lines identical to the unpatched run but
-# for the header comment echoing the output path — the names did not move the exported set. That simulates the
-# mechanism (`.env` -> `os.environ` -> uv) and does not say what the unreadable file holds, and
-# `--frozen` is what confines uv to re-reading the committed lock to begin with. A tighter close would
-# name the child env's inputs explicitly (PATH, HOME, SSL cert variables and `UV_CACHE_DIR`) instead of copying
-# `os.environ`, and would have to move `utils/llm_settings.py`'s comment, which describes the coupling
-# as it stands.
+# The settings import below is where this guard stops being hermetic, stated here because nothing else
+# in the file shows it: `utils/llm_settings.py` runs `load_dotenv()` at import, so the developer's
+# untracked `.env` can name things before this file reads anything, and dotenv's default
+# `override=False` means a name the shell already exported wins over the file's line either way — so
+# what reaches a child process is the union of the two, whichever side put it there. `_uv_export` used
+# to hand that union straight to uv, and one ambient name in it is enough to move the comparison this
+# file exists to make: measured 2026-12-01 with `uv export --frozen`, `UV_PROJECT` in the parent
+# environment sends uv to another directory's lock and changes or aborts the run, while
+# `UV_INDEX_URL`, `UV_EXCLUDE_NEWER`, `UV_HTTP_TIMEOUT`, `UV_CONFIG_FILE` and `UV_NO_CONFIG` each left
+# the exported set byte-identical (925 lines, same digest) — the measurement is of the PATH's uv,
+# 0.8.11, and `.github/workflows/guards.yml` installs 0.13.4 in a job that has never run, so the CI
+# arm is unmeasured. That is why `_uv_child_env` denies the whole `UV_*` namespace rather than keeping
+# a list of names shown to be safe: the list would have to track uv's own `--help`, and `--frozen`
+# needs nothing from it. Two inputs the close does not reach, both stated rather than measured: a
+# `$HOME/.config/uv/uv.toml` is read through `HOME`, which stays, and the real `.env` was never opened
+# here at all — in this sandbox the path resolves to a character device, which python-dotenv's
+# `_is_file_or_fifo` declines — so nothing in this file claims to know what that file holds.
 from utils.llm_settings import GUARD_SUBPROCESS_TIMEOUT  # noqa: E402
 
 
@@ -358,6 +360,29 @@ def _requirements_marker_census(text: str, declared: list[str],
     return pins, off_platform, [raw for raw, canon in wanted if canon not in mentioned]
 
 
+def _uv_child_env(cache_dir: str, parent: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment the `uv export` child runs with: the parent's environment minus every
+    `UV_*` name, plus the cache directory uv insists on touching.
+
+    This file's whole job is the pinned environment, and the parent's `UV_*` names are an input to it
+    from outside the repo: `utils.llm_settings` runs `load_dotenv()` at import, so an untracked `.env`
+    or the shell that started the guard can set one. Measured 2026-12-01 at uv 0.8.11,
+    `UV_PROJECT=another-project uv export --frozen` fails with "Unable to find lockfile", so the guard
+    would report a resolution problem in this repo rather than the ambient name — and a name that
+    happens to resolve would compare another project's closure against `requirements.txt`. Dropping the
+    namespace is the general form; naming the inert ones instead would mean re-deriving uv's env
+    surface on every version bump, and would still leave one unmeasured name to decide the question.
+    Nothing under `--frozen` needs a `UV_*` name: the export re-reads the committed lock with no
+    network and no install, and the cache directory is written here after the filter.
+
+    `parent` exists so the case that pins this rule can hand it a fixture environment carrying the
+    names the filter is for; the shipped call passes nothing and reads `os.environ`."""
+    source = os.environ if parent is None else parent
+    child = {k: v for k, v in source.items() if not k.startswith("UV_")}
+    child["UV_CACHE_DIR"] = cache_dir
+    return child
+
+
 def _uv_export(include_dev: bool) -> dict[str, str]:
     """Ask uv itself for the locked closure (name -> version) for the environment the
     image installs. `--frozen` reads the committed lock: no network, no install, and no
@@ -381,7 +406,7 @@ def _uv_export(include_dev: bool) -> dict[str, str]:
     # left one behind per call, so every run of this guard piled two more into the temp dir and
     # a CI loop filled it up a session at a time.
     with tempfile.TemporaryDirectory(prefix="audiobook-uv-cache-") as cache_dir:
-        env = {**os.environ, "UV_CACHE_DIR": cache_dir}
+        env = _uv_child_env(cache_dir)
         proc = _subprocess_run(args, "the uv export of the locked set", env=env)
     if proc.returncode != 0:
         raise AssertionError(
@@ -2075,6 +2100,51 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
             f"(`docs/decisions.md`, decision 7)")
 
 
+def case_uv_export_child_names_its_own_uv_inputs() -> None:
+    """The `uv export` child is the parent environment minus the `UV_*` namespace plus this run's
+    cache dir, and that subtraction is the property - not an accident of what happened to be set.
+
+    `utils.llm_settings` runs `load_dotenv()` at import, so a name in the developer's untracked `.env`
+    or in the shell that started this guard is in `os.environ` before the first case runs, and uv reads
+    its whole configuration out of that namespace. One such name is enough to change what this file
+    compares: measured 2026-12-01 at uv 0.8.11, `UV_PROJECT` pointing elsewhere makes
+    `uv export --frozen` fail with "Unable to find lockfile", so the guard reports a resolution problem
+    in this repo that the ambient name caused. The fixture carries a live name, a mechanical one and a
+    stale cache dir, so an implementation that copies everything, or that filters and forgets to set the
+    cache dir, reddens here rather than quietly exporting a different closure."""
+    parent = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/operator",
+        "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+        "UV_PROJECT": "/home/operator/another-book",
+        "UV_NO_DEV": "1",
+        "UV_CACHE_DIR": "/stale/cache",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        env = _uv_child_env(tmp, parent)
+        expected = {
+            "PATH": "/usr/bin",
+            "HOME": "/home/operator",
+            "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+            "UV_CACHE_DIR": tmp,
+        }
+        assert env == expected, (
+            f"the export child is not the parent minus `UV_*` plus this run's cache dir: {env}. A "
+            "name kept from the parent decides what uv writes out, and a name dropped by mistake "
+            "(PATH, HOME, the SSL certificate file) fails the child for a reason that has nothing to "
+            "do with the lock")
+
+        live = _uv_child_env(tmp)
+        stray = sorted(k for k in live if k.startswith("UV_"))
+        assert stray == ["UV_CACHE_DIR"], (
+            f"the shipped call path leaves {stray} for uv to read from the environment this guard "
+            "started in. `utils.llm_settings` loads `.env` at import, so any of those names is an "
+            "input to the closure being compared against requirements.txt")
+        assert live.get("PATH") == os.environ.get("PATH") and live.get("HOME") == os.environ.get("HOME"), (
+            "the shipped call dropped a name uv still needs (PATH for its helpers, HOME for its system "
+            "config) on the way to filtering `UV_*`: the fix is a subtraction, not a replacement")
+
+
 CASES = [
     ("uv.lock and requirements.txt describe the same runtime set at the same versions", case_lock_and_install_file_agree),
     ("no torch / vllm / vllm-omni in the app environment", case_serving_stack_stays_out_of_the_app_env),
@@ -2085,6 +2155,8 @@ CASES = [
     ("every import of a repo module names something that module binds", case_repo_imports_resolve),
     ("the job that runs the guards builds from the lock and asserts the lock is current",
      case_ci_builds_from_the_lock_and_asserts_it_is_current),
+    ("the uv export child names its own uv inputs",
+     case_uv_export_child_names_its_own_uv_inputs),
 ]
 
 
