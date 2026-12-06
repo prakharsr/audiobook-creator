@@ -1,10 +1,28 @@
 """
+Audiobook Creator
+Copyright (C) 2025 Prakhar Sharma
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+---
+
 Offline guard for the six Qwen3-TTS deploy profiles and the default they resolve to.
 
 No GPU and no LLM call: this parses tts_configs/*.yaml, scripts/serve_qwen3_tts.py
 and .env_sample and asserts the four facts the post-bump work depends on. It exists
-because WP-F-after (plan: docs/prerelease-productionize-plan.md, "Post-bump scrub")
-edits the comment blocks inside those same six files, and nothing else in the repo
+because the post-bump scrub — the retired pre-release plan's WP-F-after work package —
+edited the comment blocks inside those same six files, and nothing else in the repo
 would notice a load-bearing line going with them.
 
 Run from the repo root:  .venv/bin/python tests/test_deploy_profile_defaults.py
