@@ -162,7 +162,7 @@ Watch the demo video:
 
    #### Setup: Install vllm-omni
 
-   Install the exact pinned versions below. They are the pairing this repo's deploy profiles and `scripts/serve_qwen3_tts.py` are written for, and both names have to be pinned together: published vllm-omni metadata declares no vllm core requirement, so installing one alone floats the other. **[not-yet-booted]** — these pins come from the two releases' own metadata, not from a run; nothing in this repo has booted or listened at this pairing yet, so what this section says about the stack's behaviour is upstream's history, not a verification this project performed. Do not float the pins to latest without re-testing: v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens):
+   Install the exact pinned versions below. They are the pairing this repo's deploy profiles and `scripts/serve_qwen3_tts.py` are written for, and both names have to be pinned together: published vllm-omni metadata declares no vllm core requirement, so installing one alone floats the other. **[boot-verified 2026-12-02]** — the maintainer booted this pairing, ran a full book end-to-end through the standard pipeline, listened to the result, and verified the character voices by ear; the stack's behavioural description beyond that run is upstream's history, not a verification this project performed. Do not float the pins to latest without re-testing: v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens):
 
    ```bash
    pip install "vllm==0.34.0"
