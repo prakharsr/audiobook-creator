@@ -74,7 +74,7 @@ LLM_SCHEMA_REASONING_FIELDS = os.environ.get("LLM_SCHEMA_REASONING_FIELDS", "fal
 #   LLM_REASONING_EFFORT                  - global default level for all tasks
 #   LLM_REASONING_EFFORT_SPEAKER_MATCHING - stage-2 per-line speaker matching (hot path)
 LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "xhigh")
-LLM_REASONING_EFFORT_SPEAKER_MATCHING = os.environ.get("LLM_REASONING_EFFORT_SPEAKER_MATCHING", "low")
+LLM_REASONING_EFFORT_SPEAKER_MATCHING = os.environ.get("LLM_REASONING_EFFORT_SPEAKER_MATCHING", "high")
 
 # Sampling parameters (was utils/llm_utils.py get_sampling_params()). Values
 # follow the Qwen3.8-27B model card, Thinking Mode set, and are verified on the recommended

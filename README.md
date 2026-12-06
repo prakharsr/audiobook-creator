@@ -386,7 +386,7 @@ Expand to view
 - **Basalt — if your GPU is Blackwell** (sm_120): [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt). Speaks the OpenAI and Anthropic APIs, keeps the MoE experts that do not fit in VRAM in system RAM, and runs from its own model file — download `Qwen4-35B-A3B-NVFP4.basalt` from [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (Basalt's format, not GGUF).
 - **llama.cpp — the fallback route, the most compatible:** serves the same unsloth GGUFs through its OpenAI-compatible server.
 
-Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
+Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `high`.
 
 Use these env settings with it:
 
@@ -394,7 +394,7 @@ Use these env settings with it:
 NO_THINK_MODE=false
 LLM_SCHEMA_REASONING_FIELDS=false
 LLM_REASONING_EFFORT=xhigh
-LLM_REASONING_EFFORT_SPEAKER_MATCHING=low
+LLM_REASONING_EFFORT_SPEAKER_MATCHING=high
 ```
 
 (`NO_THINK_MODE=false` tells the app to send `enable_thinking` / `preserve_thinking` / `reasoning_effort` with every request; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema; the two reasoning-level vars set the per-task levels.) Both knobs are read from the environment as text and compared against the exact lower-case string `true`, so `NO_THINK_MODE=True` with a capital `T` means thinking stays on.
