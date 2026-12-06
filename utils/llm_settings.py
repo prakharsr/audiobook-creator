@@ -77,7 +77,8 @@ LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "xhigh")
 LLM_REASONING_EFFORT_SPEAKER_MATCHING = os.environ.get("LLM_REASONING_EFFORT_SPEAKER_MATCHING", "low")
 
 # Sampling parameters (was utils/llm_utils.py get_sampling_params()). Values
-# follow the Qwen3.8-27B model card, Thinking Mode set; each is env-overridable.
+# follow the Qwen3.8-27B model card, Thinking Mode set, and are verified on the recommended
+# Qwen4-35B-A3B; each is env-overridable.
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", 1.0))
 LLM_TOP_P = float(os.environ.get("LLM_TOP_P", 0.95))
 LLM_TOP_K = int(os.environ.get("LLM_TOP_K", 20))
@@ -134,10 +135,12 @@ CHAR_ID_CHECKPOINT_FLUSH_EVERY = int(os.environ.get("CHAR_ID_CHECKPOINT_FLUSH_EV
 # Per-task LLM endpoints (base URL / api key / model)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Character identification (Pass 1 extraction + Pass 2 speaker matching).
+# Character identification (Pass 1 extraction + Pass 2 speaker matching). The model-name
+# defaults name the identifier the maintainer's verified server serves; another server may
+# name the same model differently — set the env var to match what yours serves.
 CHARACTER_IDENTIFICATION_LLM_BASE_URL = os.environ.get("CHARACTER_IDENTIFICATION_LLM_BASE_URL", "http://localhost:1234/v1")
 CHARACTER_IDENTIFICATION_LLM_API_KEY = os.environ.get("CHARACTER_IDENTIFICATION_LLM_API_KEY", "lm-studio")
-CHARACTER_IDENTIFICATION_LLM_MODEL_NAME = os.environ.get("CHARACTER_IDENTIFICATION_LLM_MODEL_NAME", "Qwen/Qwen3.8-27B")
+CHARACTER_IDENTIFICATION_LLM_MODEL_NAME = os.environ.get("CHARACTER_IDENTIFICATION_LLM_MODEL_NAME", "Qwen4-35B-A3B RadixArk NVFP4")
 
 # Voice design generation. Falls back to the character-identification endpoint
 # when its own VOICE_DESIGN_LLM_* vars are unset (same chain as before).
@@ -151,7 +154,7 @@ VOICE_DESIGN_LLM_API_KEY = os.environ.get(
 )
 VOICE_DESIGN_LLM_MODEL_NAME = os.environ.get(
     "VOICE_DESIGN_LLM_MODEL_NAME",
-    os.environ.get("CHARACTER_IDENTIFICATION_LLM_MODEL_NAME", "Qwen/Qwen3.8-27B"),
+    os.environ.get("CHARACTER_IDENTIFICATION_LLM_MODEL_NAME", "Qwen4-35B-A3B RadixArk NVFP4"),
 )
 # Concurrency cap for the voice design stage. The prompt's differentiation
 # constraint binds only within a gender, so characters of different genders run
@@ -162,7 +165,7 @@ VOICE_DESIGN_LLM_MAX_PARALLEL_REQUESTS_BATCH_SIZE = int(os.environ.get("VOICE_DE
 # Emotion-tag addition.
 EMOTION_TAG_ADDITION_LLM_BASE_URL = os.environ.get("EMOTION_TAG_ADDITION_LLM_BASE_URL", "http://localhost:1234/v1")
 EMOTION_TAG_ADDITION_LLM_API_KEY = os.environ.get("EMOTION_TAG_ADDITION_LLM_API_KEY", "lm-studio")
-EMOTION_TAG_ADDITION_LLM_MODEL_NAME = os.environ.get("EMOTION_TAG_ADDITION_LLM_MODEL_NAME", "openai/gpt-oss-20b")
+EMOTION_TAG_ADDITION_LLM_MODEL_NAME = os.environ.get("EMOTION_TAG_ADDITION_LLM_MODEL_NAME", "Qwen4-35B-A3B RadixArk NVFP4")
 EMOTION_TAG_ADDITION_LLM_MAX_PARALLEL_REQUESTS_BATCH_SIZE = int(os.environ.get("EMOTION_TAG_ADDITION_LLM_MAX_PARALLEL_REQUESTS_BATCH_SIZE", 1))
 MAX_INPUT_TOKENS = int(os.environ.get("MAX_INPUT_TOKENS", "500"))  # Max tokens per chunk for emotion processing
 EMOTION_CONTEXT_WINDOW_SIZE = int(os.environ.get("EMOTION_CONTEXT_WINDOW_SIZE", "2"))  # Number of lines before/after emotion keyword

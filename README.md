@@ -94,7 +94,7 @@ Watch the demo video:
 ### Initial Setup
 - Install [Docker](https://www.docker.com/products/docker-desktop/)
 - Make sure host networking is enabled in your docker setup : https://docs.docker.com/engine/network/drivers/host/. Host networking is currently supported in Linux and in docker desktop. To use with [docker desktop, follow these steps](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
-- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., using LM Studio with `Qwen/Qwen3.8-27B`). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
+- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., using LM Studio with the recommended `Qwen4-35B-A3B`). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
 - **Set up TTS Engine**: Choose between Kokoro, Orpheus, or Qwen3-TTS models:
 
    ### Option 1: Kokoro TTS (Recommended for most users)
@@ -378,7 +378,7 @@ Expand to view
 
 ### LLM Model Recommendations
 
-**Recommended:** Qwen3.8-27B as an unsloth dynamic-quant GGUF — the tier this project is tuned for is `Qwen3.8-27B-UD-Q3_K_XL.gguf` (file name read from the [unsloth repository](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) on 2026-11-27, which carries the other `UD-*` tiers too) — served via llama.cpp with a 90k context window, which is what `MAX_CONTEXT_WINDOW` defaults to (`utils/llm_settings.py:91`); it fits comfortably on 16 GB VRAM. The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
+**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. The maintainer's verified pick, in their words (2026-12-07): "it's perfect and very fast and very lightweight" — and the 2026-12-02 end-to-end book render ran on it. Serve it through any OpenAI-compatible server (LM Studio, vLLM, llama.cpp) and set each `*_LLM_MODEL_NAME` to the exact identifier that server serves; the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
 
 Use these env settings with it:
 
@@ -391,9 +391,7 @@ LLM_REASONING_EFFORT_SPEAKER_MATCHING=low
 
 (`NO_THINK_MODE=false` tells the app to send `enable_thinking` / `preserve_thinking` / `reasoning_effort` with every request; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema; the two reasoning-level vars set the per-task levels.) Both knobs are read from the environment as text and compared against the exact lower-case string `true`, so `NO_THINK_MODE=True` with a capital `T` means thinking stays on.
 
-**Alternative :** [unsloth/Qwen3.6-27B-GGUF](https://huggingface.co/unsloth/Qwen3.6-27B-GGUF) — dense 4-bit GGUF. If you run it with thinking disabled, set `NO_THINK_MODE=true` and `LLM_SCHEMA_REASONING_FIELDS=true` so the schema forces explicit reasoning fields and recovers most of the accuracy lost without native thinking.
-
-Users can swap in other OpenAI-compatible LLMs for each pipeline step to find what works best for their setup.
+Users can swap in other OpenAI-compatible LLMs for each pipeline step to find what works best for their setup — `Qwen4-35B-A3B` above is the only officially recommended one.
 
 ### Parallel batch inferencing of audio for faster audio generation
 

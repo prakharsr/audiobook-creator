@@ -160,9 +160,9 @@ def get_sampling_params(task_type="general"):
     """
     Get sampling parameters based on the nature of the task.
 
-    Values follow the Qwen3.8-27B model card, Thinking Mode set:
-    temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0,
-    repetition_penalty=1.0.
+    Values follow the Qwen3.8-27B model card, Thinking Mode set, and are verified on
+    the recommended model (Qwen4-35B-A3B): temperature=1.0, top_p=0.95, top_k=20,
+    min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0.
 
     The card defines a single set for thinking mode, so both task types use it.
     `task_type` ("deterministic" for character extraction / speaker matching /
