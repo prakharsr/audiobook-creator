@@ -94,7 +94,7 @@ Watch the demo video:
 ### Initial Setup
 - Install [Docker](https://www.docker.com/products/docker-desktop/)
 - Make sure host networking is enabled in your docker setup : https://docs.docker.com/engine/network/drivers/host/. Host networking is currently supported in Linux and in docker desktop. To use with [docker desktop, follow these steps](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
-- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., using LM Studio with the recommended `Qwen4-35B-A3B`). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
+- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., the recommended `Qwen4-35B-A3B` served by Strata, Basalt or llama.cpp — [LLM Model Recommendations](#llm-model-recommendations) routes by GPU). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
 - **Set up TTS Engine**: Choose between Kokoro, Orpheus, or Qwen3-TTS models:
 
    ### Option 1: Kokoro TTS (Recommended for most users)
@@ -378,7 +378,15 @@ Expand to view
 
 ### LLM Model Recommendations
 
-**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. The maintainer's verified pick, in their words (2026-12-07): "it's perfect and very fast and very lightweight" — and the 2026-12-02 end-to-end book render ran on it. Serve it through any OpenAI-compatible server (LM Studio, vLLM, llama.cpp) and set each `*_LLM_MODEL_NAME` to the exact identifier that server serves; the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
+**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. The maintainer's verified pick, in their words (2026-12-07): "it's perfect and very fast and very lightweight" — and the 2026-12-02 end-to-end book render ran on it. Their setup serves the full `Qwen4-35B-A3B RadixArk NVFP4` checkpoint — 44 GB, on capable hardware (the maintainer's own machine) — which is the verified configuration, but not the route for everyone.
+
+**Default route for everyone else — unsloth GGUFs, Q4 quant and up:** download [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) and pick a Q4-or-higher quant (Q4 included — e.g. `UD-Q4_K_XL`, `UD-Q4_K_M`, `UD-IQ4_XS`, up to `Q8_0`). Then serve it through an engine that exposes an OpenAI-compatible endpoint, chosen by your GPU:
+
+- **Strata — if your GPU is not Blackwell** (RTX 50-series and later): [github.com/Niko1221/Strata](https://github.com/Niko1221/Strata). Starts on a 6 GiB graphics card or a 16 GiB Mac; it runs the unsloth GGUFs above or its own packs ([Compact 11.5 GB for a 12 GiB card, Balanced 22.6 GB for 24 GiB, Ultra 28.1 GB for 32 GiB](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)).
+- **Basalt — if your GPU is Blackwell** (sm_120): [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt). Speaks the OpenAI and Anthropic APIs, keeps the MoE experts that do not fit in VRAM in system RAM, and runs from its own model file — download `Qwen4-35B-A3B-NVFP4.basalt` from [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (Basalt's format, not GGUF).
+- **llama.cpp — the fallback route, the most compatible:** serves the same unsloth GGUFs through its OpenAI-compatible server.
+
+Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `low`.
 
 Use these env settings with it:
 
