@@ -162,7 +162,7 @@ Watch the demo video:
 
    #### Setup: Install vllm-omni
 
-   Install the exact pinned versions below. They are the pairing this repo's deploy profiles and `scripts/serve_qwen3_tts.py` are written for, and both names have to be pinned together: published vllm-omni metadata declares no vllm core requirement, so installing one alone floats the other. **[boot-verified 2026-12-02]** — the maintainer booted this pairing, ran a full book end-to-end through the standard pipeline, listened to the result, and verified the character voices by ear; the stack's behavioural description beyond that run is upstream's history, not a verification this project performed. Do not float the pins to latest without re-testing: v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens):
+   Install the exact pinned versions below. They are the pairing this repo's deploy profiles and `scripts/serve_qwen3_tts.py` are written for, and both names have to be pinned together: published vllm-omni metadata declares no vllm core requirement, so installing one alone floats the other. **[boot-verified 2026-12-02]** — I booted this pairing, ran a full book end-to-end through the standard pipeline, listened to the result, and verified the character voices by ear; the stack's behavioural description beyond that run is upstream's history, not a verification I performed. Do not float the pins to latest without re-testing: v0.28 fixed the talker preempt-resume crash (f11b32a42) and rebased the talker sampling (dropped the default seed, added min_tokens):
 
    ```bash
    pip install "vllm==0.34.0"
@@ -378,7 +378,7 @@ Expand to view
 
 ### LLM Model Recommendations
 
-**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. The maintainer's verified pick, in their words (2026-12-07): "it's perfect and very fast and very lightweight" — and the 2026-12-02 end-to-end book render ran on it. Their setup serves the full `Qwen4-35B-A3B RadixArk NVFP4` checkpoint — 44 GB, on capable hardware (the maintainer's own machine) — which is the verified configuration, but not the route for everyone.
+**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. My verified pick: "it's perfect and very fast and very lightweight" — I ran the end-to-end book render on it on 2026-12-02. My setup serves the full `Qwen4-35B-A3B RadixArk NVFP4` checkpoint — 44 GB, on capable hardware (my own machine) — which is the verified configuration, but not the route for everyone.
 
 **Default route for everyone else — unsloth GGUFs, Q4 quant and up:** download [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) and pick a Q4-or-higher quant (Q4 included — e.g. `UD-Q4_K_XL`, `UD-Q4_K_M`, `UD-IQ4_XS`, up to `Q8_0`). Then serve it through an engine that exposes an OpenAI-compatible endpoint, chosen by your GPU:
 
@@ -386,7 +386,7 @@ Expand to view
 - **Basalt — if your GPU is Blackwell** (sm_120): [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt). Speaks the OpenAI and Anthropic APIs, keeps the MoE experts that do not fit in VRAM in system RAM, and runs from its own model file — download `Qwen4-35B-A3B-NVFP4.basalt` from [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (Basalt's format, not GGUF).
 - **llama.cpp — the fallback route, the most compatible:** serves the same unsloth GGUFs through its OpenAI-compatible server.
 
-Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — the verified setup serves it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `high`.
+Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — I serve it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `high`.
 
 Use these env settings with it:
 
