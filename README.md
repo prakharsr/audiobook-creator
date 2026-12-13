@@ -57,8 +57,6 @@ Watch the demo video:
 ## Key Features
 
 - **Advanced TTS Engine Support**: Seamlessly switch between Kokoro, Orpheus, and Qwen3-TTS engines via environment configuration. Qwen3-TTS supports both VoiceDesign (natural language voice descriptions) and voice cloning (Base model with reference audio clips).
-- **Qwen3-TTS Voice Cloning Pipeline**: LLM-generated voice design instructions per character, automatic reference clip generation, and voice cloning during audiobook synthesis for consistent per-character voices.
-- **Qwen3-TTS Inference**: Runs via the vllm-omni `vllm serve ... --omni` HTTP server with batch concurrency support. The app calls the server over HTTP, so no GPU is needed inside the app container.
 - **Async Parallel Processing**: Optimized for concurrent request handling with significant performance improvements and faster audiobook generation.
 - **Gradio UI App**: Create audiobooks easily with an easy to use, intuitive UI made with Gradio.
 - **M4B Audiobook Creation**: Creates compatible audiobooks with covers, metadata, chapter timestamps etc. in M4B format.
