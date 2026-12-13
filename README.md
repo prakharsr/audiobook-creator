@@ -215,11 +215,11 @@ Watch the demo video:
    ```
 - After this, choose between the below options for the next step to run the audiobook creator app.
 
-   **Pre-built Docker image.** A single universal image is published:
+   **Pre-built Docker image.** A single universal image is published, multi-arch (linux/amd64 + linux/arm64) the way v2.0 was:
 
    | Image | Supports | Use when |
    |---|---|---|
-   | `ghcr.io/prakharsr/audiobook_creator:v2.1` (universal) | Kokoro, Orpheus, Qwen3-TTS | You call TTS servers (Kokoro-FastAPI, Orpheus-TTS-FastAPI, or a vllm-omni HTTP server) over the network. No GPU needed inside this container. |
+   | `ghcr.io/prakharsr/audiobook_creator:v2.1` (universal, multi-arch) | Kokoro, Orpheus, Qwen3-TTS | You call TTS servers (Kokoro-FastAPI, Orpheus-TTS-FastAPI, or a vllm-omni HTTP server) over the network. No GPU needed inside this container. |
 
    **Quickest Start (docker run)**
 
@@ -281,17 +281,18 @@ Watch the demo video:
       ```bash
       source .venv/bin/activate
       ```
+      On Windows: `.venv\Scripts\activate` instead.
    6. Install dependencies:
       ```bash
       uv pip install -r requirements.txt --no-deps
       ```
-   7. Install [calibre](https://calibre-ebook.com/download) (Optional dependency, needed if you need better text decoding capabilities, wider compatibility and want to create M4B audiobook). Also make sure that calibre is present in your PATH. For MacOS, do the following to add it to the PATH:
+   7. Install [calibre](https://calibre-ebook.com/download) (Optional dependency, needed if you need better text decoding capabilities, wider compatibility and want to create M4B audiobook). Also make sure that calibre is present in your PATH. The Windows installer puts `ebook-convert` on the PATH automatically. For MacOS, do the following to add it to the PATH:
       ```bash
       deactivate
       echo 'export PATH="/Applications/calibre.app/Contents/MacOS:$PATH"' >> .venv/bin/activate
       source .venv/bin/activate
       ```
-   8. Install [ffmpeg](https://www.ffmpeg.org/download.html) (Needed for audio output format conversion and if you want to create M4B audiobook)
+   8. Install [ffmpeg](https://www.ffmpeg.org/download.html) (Needed for audio output format conversion and if you want to create M4B audiobook). On Windows: `winget install --id Gyan.FFmpeg` or `choco install ffmpeg`.
    9. In the activated virtual environment, run `uvicorn app:app --host 0.0.0.0 --port 7860` to run the Gradio app. After the app has started, navigate to `http://127.0.0.1:7860` in the browser.
    </details>
 
