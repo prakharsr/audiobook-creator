@@ -313,7 +313,7 @@ The Gradio UI handles all steps; the CLI path is for running the stages yourself
 
 ### LLM Model Recommendations
 
-**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. My verified pick: "it's perfect and very fast and very lightweight" — I ran the end-to-end book render on it on 2026-12-02. My setup serves the full `Qwen4-35B-A3B RadixArk NVFP4` checkpoint — 44 GB, on capable hardware (my own machine) — which is the verified configuration, but not the route for everyone.
+**Recommended — the only officially recommended text LLM:** `Qwen4-35B-A3B`, for every step that needs a text model: character identification, speaker attribution, voice-design generation and emotion tags. The full checkpoint is 44 GB and needs capable hardware; the quantized routes below fit much smaller GPUs.
 
 **Default route for everyone else — unsloth GGUFs, Q4 quant and up:** download [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) and pick a Q4-or-higher quant (Q4 included — e.g. `UD-Q4_K_XL`, `UD-Q4_K_M`, `UD-IQ4_XS`, up to `Q8_0`). Then serve it through an engine that exposes an OpenAI-compatible endpoint, chosen by your GPU:
 
