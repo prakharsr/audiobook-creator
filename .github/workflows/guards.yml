@@ -90,11 +90,12 @@ jobs:
         # assertion and installs whatever the lock happens to hold - measured 2026-11-27 with the
         # image's pinned uv (0.13.4), a manifest `version` bump with uv.lock untouched passes
         # `--frozen` at exit 0 and fails `--locked` at exit 1. The app-dependency guard compares
-        # the pins the manifest DECLARES, which does not cover markers, the `environments` list or
-        # anything the resolver adds, so this flag is the only check on the rest of the graph.
-        # The lock resolves for linux alone ([tool.uv] `environments`), which is why this job is
-        # ubuntu-latest. `--extra dev` adds the lint and type-stub pins, which the runtime image
-        # deliberately leaves behind.
+        # the pins the manifest DECLARES, which does not cover markers or anything the resolver
+        # adds, so this flag is the only check on the rest of the graph. The lock resolves
+        # universally (decision 15 lifted the linux-only `environments` restriction); the job
+        # stays ubuntu-latest because the guards read no platform-specific behaviour and a
+        # mac/win runner would cost more than the coverage it adds. `--extra dev` adds the lint
+        # and type-stub pins, which the runtime image deliberately leaves behind.
         run: uv sync --locked --extra dev
 
       # Run from the repo root: the guards resolve the repo through their own `sys.path` inserts,
