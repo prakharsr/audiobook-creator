@@ -7,3 +7,37 @@ todo.md
 .venv/
 model_cache/
 .DS_Store
+
+# --- Local-only artifacts and secrets: never ship in a published image -------
+# `COPY . .` bakes whatever sits in the build context, and a build machine's
+# tree holds the working set this repo generates and git ignores: the
+# maintainer's book library, generated pipeline state, debug audio, macOS
+# AppleDouble sidecars - and any .env variant, which carries live API keys.
+# Everything below is gitignored, so it is never part of the repo; this keeps
+# it out of every image built here. The tracked defaults the app ships (the
+# sample books, the narrator voices, .env_sample) are deliberately not listed.
+**/.env
+**/.env.*
+**/__pycache__/
+**/._*
+uploaded_books/
+reference_clips/
+debug_audio_errors/
+scratch/
+_test_tmp/
+.tts_test/
+.claude/
+.vscode/
+tts_configs/.generated/
+uv-cache-*/
+uv_pip_working_version.txt
+character_gender_map.json
+converted_book.txt
+speaker_attributed_book.jsonl
+char_id_checkpoint.json
+tag_added_lines_chunks.txt
+extracted_book.txt
+chapter_list.txt
+chapters.txt
+cover.jpg
+pipeline_state.json
