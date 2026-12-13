@@ -26,6 +26,9 @@ cover.jpg
 reference_clips/
 debug_audio_errors/
 pipeline_state.json
+# The app writes this while saving state and renames it away after; a run killed
+# mid-save leaves it behind, and nothing else in this file ignores it.
+pipeline_state.json.tmp
 uploaded_books/
 .cursor
 static_files/narrator_voices/*.wav
@@ -71,3 +74,8 @@ uv_pip_working_version.txt
 .vscode
 .zprofile
 .zshrc
+
+# Stray uv cache directories: a tool run with HOME pointed at this checkout can
+# leave one here. They are empty today (git is blind to empty directories), but
+# contents would surface as untracked.
+uv-cache-*/
