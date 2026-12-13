@@ -281,11 +281,15 @@ dev = [
 [tool.uv]
 # The repo is an application, not a distribution: uv must not try to build it.
 package = false
-# The shipped environment is the Docker image's linux env and nothing else, so the lock
-# resolves for linux only. Not a convenience: the image pins one python:3.12.x patch release on
-# its FROM line (the offline guard rejects a floating `3.12-slim` tag) and the app is never
-# installed on win32 or macos, and every extra split costs lock maintenance.
-environments = ["sys_platform == 'linux'"]
+# No `environments` restriction: the lock resolves universally. It carried
+# `environments = ["sys_platform == 'linux'"]` from the uv migration until 2026-12-13, when the
+# maintainer ruled the app's cross-platform scope includes native macOS and Windows runs, not
+# only the Docker image - the ruling that reverses the comment this replaces ("the app is never
+# installed on win32 or macos"), recorded as decision 15 in docs/decisions.md. What follows from
+# it, measured and recorded with that decision: the export writes a platform marker only where
+# the dependency graph itself declares one, the dependency guard's marker census checks that
+# shape instead of a linux stamp on every line, and the published image is multi-arch (amd64 +
+# arm64) the way v2.0 was.
 # textract==1.6.5 pins its own dependencies with `~=`, and this environment has installed
 # newer ones next to it since both pins landed in 0b0b558 (2025-11-15): the image runs
 # six 1.17.0 against textract's `~=1.12.0`, argcomplete 3.6.3 against `~=1.10.0`, and

@@ -39,15 +39,17 @@ README install block is WP-D's to rewrite):
     uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt
 
 Cases:
-  1. The lock and the install file agree  - every distribution the linux runtime
+  1. The lock and the install file agree  - every distribution the universal runtime
      resolution contains is in requirements.txt and at the locked version, and the
      package the dev extra adds on top of that closure (ruff) is not. The types-*
      stubs are in the runtime closure itself - temporalio and cohere require them -
      so they ship, which is why the dev check compares the extra's export with the
      runtime export instead of trusting the manifest's dev section. This is the
-     closure check `--no-deps` skipped. The case also censuses the platform marker on
-     every pin line against [tool.uv].environments, because the name/version
-     comparisons strip markers and a different uv writes the same pins without them.
+     closure check `--no-deps` skipped. The case also censuses the platform markers:
+     a marked pin line must gate on a platform the lock's own `resolution-markers`
+     header positively resolves for, because the name/version comparisons strip
+     markers and a resolver or a hand edit can write the same pins scoped to a
+     platform the universal resolution does not cover.
   2. The serving stack stays out           - no torch, torchvision, torchaudio, vllm or
      vllm-omni in the app environment, named either in the manifest or in the install file,
      which is what keeps the lock portable across GPUs (decision 2).
@@ -96,7 +98,7 @@ Cases:
      (0.13.4), a manifest `version` bump with `uv.lock` untouched passes `uv sync --frozen
      --extra dev` at exit 0 and fails `--locked` at exit 1. Case 5 catches drift in the pins the
      manifest DECLARES; the freshness assertion is what covers the rest of the graph (markers,
-     `environments`, whatever the resolver adds). The job also installs uv itself, exactly once, in
+     whatever the resolver adds). The job also installs uv itself, exactly once, in
      a step this case can read, and the same advisory floor that holds the image's uv (case 3) is
      applied to that step here by the same reader: uv is what fetches the locked set and validates
      the TLS of every wheel it downloads, and the step is not a Dockerfile `RUN`, so the image check
@@ -344,47 +346,68 @@ def _requirements_entries() -> dict[str, str]:
     return _pin_map(REQUIREMENTS.read_text(encoding="utf-8"))
 
 
-def _requirements_marker_census(text: str, declared: list[str],
-                                ) -> tuple[int, list[str], list[str]]:
-    """(pinned lines, pinned lines whose marker names none of `declared`, declared platforms that no
-    pin line mentions).
+def _resolution_marker_branches(lock_text: str) -> list[str]:
+    """The lock's `resolution-markers` header as the resolver wrote it. A header missing from the
+    lock is a lock-format change this file has never seen, so it fails here rather than certifying
+    nothing: the census below compares the install file's platform markers against this header, and
+    a header it cannot read is a comparison it cannot make."""
+    branches = tomllib.loads(lock_text).get("resolution-markers")
+    if branches is None:
+        raise AssertionError(
+            "uv.lock carries no `resolution-markers` header, so the marker census has nothing to "
+            "compare the install file's platform markers against - the lock's format has moved "
+            "past what this guard reads")
+    return [str(branch) for branch in branches]
 
-    A pin line with no platform marker, or one scoped to a platform the manifest never declared, is
-    the failure this counts. uv writes one marker per line from the lock's `resolution-markers`
-    header, and a resolver that reads that header differently writes the same pins at the same
-    versions with no markers at all - a difference no name/version comparison can see, and one
-    `--no-deps` in the image would hide completely.
 
-    The rule is each line against the declared **set**, not each line against each declared platform
-    in turn. A lock resolved for two platforms legitimately writes a line scoped to only one of
-    them; demanding that every line carry every platform reddens the whole file the day someone adds
-    the second environment, on an export that is correct. Quote spellings are folded, and a declared
-    platform that appears on no line at all is reported separately - that is the export having
-    dropped the platform's pins, which is a different failure and wants a different sentence. The rule
-    is about *naming* on purpose: a line scoped narrower than declared (`... and os_name == "posix"`)
-    and one widened by an `or` to a platform nobody declared both count as scoped, because the failure
-    being counted is an export that stopped writing platform markers at all, not a resolver that
-    scoped one line differently. `control_scope` below pins that boundary so moving it takes a
-    decision. A parsed comparison was weighed against this fold and rejected: `packaging.markers`
-    needs an environment to evaluate in (which for this job means the runner's floating interpreter,
-    or a hardcoded one nothing observes), and "the marker evaluates true" would newly accept a line
-    scoped to no platform at all - `python_version >= "3.10"` - which is the very failure being
-    counted here.
-    """
-    wanted = [(str(marker), _marker_text(marker)) for marker in declared]
+def _resolution_platforms(lock_text: str) -> list[str]:
+    """The platforms the lock's resolution positively resolves for, in branch order - e.g.
+    `["win32", "emscripten"]` for the universal lock measured 2026-12-13.
+
+    A branch that gates only negatively (`sys_platform != 'emscripten' and sys_platform != 'win32'`)
+    is the universal resolution's catch-all and names no platform positively; it contributes
+    nothing here. The platforms are read from the committed lock, never from the manifest: the lock
+    is the resolver's output this file holds the install file to, and comparing the two without
+    asking a resolver or a manifest what either means is the whole point."""
+    platforms: list[str] = []
+    for branch in _resolution_marker_branches(lock_text):
+        for gate in re.finditer(r'sys_platform\s*==\s*["\']([^"\']+)["\']', _marker_text(branch)):
+            platform = gate.group(1)
+            if platform not in platforms:
+                platforms.append(platform)
+    return platforms
+
+
+def _requirements_marker_census(text: str, platforms: list[str]) -> tuple[int, list[str]]:
+    """(pinned lines, pinned lines whose marker gates on a platform the lock does not resolve for).
+
+    The universal export's normal shape is the unmarked line: the lock resolves for every
+    platform, so a pin every platform needs carries no marker, and a pin the dependency graph
+    scopes to one platform carries that platform's gate - measured 2026-12-13, the whole export
+    holds exactly two marked lines, both `sys_platform == 'win32'` (pywin32 via mcp, pywin32-ctypes
+    via keyring). The failure this counts is the mirror of the one the environments census counted
+    before decision 15 lifted the linux-only restriction: a line gated on a platform the lock's
+    resolution does not positively resolve for - a linux stamp re-appearing on a universal lock, a
+    hand edit, a resolver reading the header differently. A marker that gates on nothing
+    platform-shaped - a negatively-scoped branch, `os_name`, `python_version` - names no positive
+    platform and passes: the census certifies platform scoping and nothing else, and
+    `control_boundaries` below pins that boundary so widening it takes a decision. The
+    dropped-platform failure the old census counted as its third element is not counted here and
+    cannot pass unnoticed: every package the lock's runtime closure holds is compared name-for-name
+    against this file by the closure checks above, which is what catches an export that lost a
+    platform's pins entirely."""
+    wanted = set(platforms)
     pins = 0
     off_platform: list[str] = []
-    mentioned: set[str] = set()
     for name, _version, marker in _pin_lines(text):
         pins += 1
         line_marker = _marker_text(marker)
-        matched = [canon for _raw, canon in wanted if canon and canon in line_marker]
-        if not matched:
+        if not line_marker:
+            continue
+        gates = re.findall(r'sys_platform=="([^"]+)"', line_marker)
+        if gates and not (set(gates) & wanted):
             off_platform.append(name)
-        mentioned.update(matched)
-    # The third element reports each platform in the spelling the manifest declared it in, because
-    # that is the line the reader has to go compare.
-    return pins, off_platform, [raw for raw, canon in wanted if canon not in mentioned]
+    return pins, off_platform
 
 
 def _uv_child_env(cache_dir: str, parent: dict[str, str] | None = None) -> dict[str, str]:
@@ -499,102 +522,89 @@ def case_lock_and_install_file_agree() -> None:
             f"again, which is how the closure stopped matching the lock in the first place"
         )
 
-    # The platform markers, derived from the manifest rather than hardcoded: uv writes one per
-    # pin line from the lock's `resolution-markers` header, and which uv writes the file decides
-    # whether they appear. Measured 2026-11-27 against the committed lock: `uv 0.13.4` (the
-    # version the image pins) reproduces this `requirements.txt` byte-for-byte, while `uv 0.8.11`
-    # - the version on this box's PATH, and the one `_uv_export` above shells out to - emits the
-    # same 197 names at the same 197 versions with ZERO platform markers. Every comparison above
-    # strips everything after `;`, so all of them pass either way; this census is what pins the
-    # difference down.
-    environments = tomllib.loads(PYPROJECT.read_text(encoding="utf-8")).get(
-        "tool", {}).get("uv", {}).get("environments", [])
-    if not environments:
-        raise AssertionError(
-            "[tool.uv].environments is gone or empty, so nothing scopes the lock to the image's "
-            "platform and this census has nothing to check the install file against - the "
-            "markers on each pin line are all that stops a non-linux `pip install -r` from being "
-            "handed linux-only wheels")
+    # The platform scoping, derived from the lock's own `resolution-markers` header rather than
+    # from the manifest or a hardcoded list: the census compares what the install file marks
+    # against what the resolver resolved for. Measured 2026-12-13 on the universal lock (the
+    # `environments` linux-only restriction lifted by decision 15): the header carries
+    # `sys_platform == 'win32'`, `sys_platform == 'emscripten'` and the catch-all
+    # `sys_platform != 'emscripten' and sys_platform != 'win32'`; the export holds 199 pin lines
+    # of which exactly two are marked, both win32 (pywin32 via mcp, pywin32-ctypes via keyring).
+    # The resolver divergence the old environments census existed for is measured gone for this
+    # lock shape: uv 0.13.4 (the image's pin) and uv 0.8.11 (this box's PATH, what `_uv_export`
+    # shells out to) write the same 199 pins with the same two markers, the diff of the two
+    # exports empty apart from the banner. What the census still catches is the mirror failure:
+    # a line scoped to a platform the universal resolution does not cover.
+    platforms = _resolution_platforms(LOCK.read_text(encoding="utf-8"))
     control = _requirements_marker_census(
-        "a-pkg==1.0 ; sys_platform == 'linux'\n"
-        "b-pkg==2.0\n"
-        "c-pkg==3.0 ; sys_platform == 'win32'\n"
+        "a-pkg==1.0\n"
+        "b-pkg==2.0 ; sys_platform == 'win32'\n"
+        "c-pkg==3.0 ; sys_platform == 'linux'\n"
         "    # via a-pkg\n",
-        ["sys_platform == 'linux'"])
-    if control != (3, ["b-pkg", "c-pkg"], []):
+        ["win32", "emscripten"])
+    if control != (3, ["c-pkg"]):
         raise AssertionError(
             f"the marker census miscounted its own control: {control}, expected "
-            f"(3, ['b-pkg', 'c-pkg'], []). A marked pin must count as marked, a pin with no marker "
-            f"and a pin scoped to an undeclared platform must both be reported, an indented `# via` "
-            f"comment must not count as a pin, and with one declared platform nothing may be "
-            f"reported as absent - otherwise the live check below reports a clean install file "
+            f"(3, ['c-pkg']). An unmarked pin must count as the universal export's normal "
+            f"shape, a pin gated on a platform the resolution covers must pass, a pin gated "
+            f"on one it does not must be reported, and an indented `# via` comment must not "
+            f"count as a pin - otherwise the live check below reports a clean install file "
             f"whatever it does")
-    # Two declared platforms: a line scoped to one of them is correct, not a failure. The census
-    # used to demand that every line carry every declared platform, which reddens all 197 lines at
-    # once the day someone adds a second environment - on an export that is entirely right.
-    control_two = _requirements_marker_census(
-        "a-pkg==1.0 ; sys_platform == 'linux'\n"
-        "d-pkg==4.0 ; sys_platform == 'darwin'\n",
-        ["sys_platform == 'linux'", "sys_platform == 'darwin'"])
-    if control_two != (2, [], []):
-        raise AssertionError(
-            f"the marker census fails closed on a lock resolved for two platforms: {control_two}, "
-            f"expected (2, [], []). Each pin line has to be checked against the declared set, not "
-            f"against every platform in turn, or widening [tool.uv].environments reads as a broken "
-            f"install file and the cost of that red is someone re-resolving a correct one")
-    # The same platform spelled two ways: a manifest declaring double quotes, uv's export writing
-    # single. A raw substring test reads that as no marker anywhere.
+    # The same gate spelled two ways: the fixture writes double quotes where the lock's header
+    # (and uv's export) write single. The fold exists for exactly this disagreement, and a raw
+    # comparison reads the mismatch as a gate on a platform nobody resolved.
     control_quotes = _requirements_marker_census(
-        "a-pkg==1.0 ; sys_platform == 'linux'\n", ['sys_platform == "linux"'])
-    if control_quotes != (1, [], []):
+        "b-pkg==2.0 ; sys_platform == \"win32\"\n", ["win32"])
+    if control_quotes != (1, []):
         raise AssertionError(
-            f"the marker census cannot see a platform declared with double quotes: {control_quotes}, "
-            f"expected (1, [], []). uv writes `sys_platform == 'linux'`; a manifest is free to write "
-            f"`sys_platform == \"linux\"`, and if the two do not compare, every pin line reads as "
-            f"unmarked purely because of a quote character")
-    # The same platform with the operators written tight, which PEP 508 allows and the manifest is
-    # free to prefer: without the operator-spacing half of the fold this reads as one platform named
-    # by nobody, and the live check below reddens 197 correct lines over a formatting choice.
+            f"the marker census cannot see a gate written with double quotes: {control_quotes}, "
+            f"expected (1, []). uv writes `sys_platform == 'win32'`; a fixture or a manifest is "
+            f"free to write `sys_platform == \"win32\"`, and if the two do not compare, every "
+            f"marked line reads as gating on an unresolved platform purely because of a quote "
+            f"character")
+    # The same gate with the operators written tight, which PEP 508 allows and a fixture is free
+    # to prefer: without the operator-spacing half of the fold this reads as a gate on a platform
+    # named by nobody, and the live check reddens correct lines over a formatting choice.
     control_spacing = _requirements_marker_census(
-        'a-pkg==1.0 ; sys_platform == "linux"\n', ['sys_platform=="linux"'])
-    if control_spacing != (1, [], []):
+        'b-pkg==2.0 ; sys_platform=="win32"\n', ["win32"])
+    if control_spacing != (1, []):
         raise AssertionError(
-            f"the marker census cannot see a platform declared with tight operators: "
-            f"{control_spacing}, expected (1, [], []). `sys_platform==\"linux\"` is the same marker "
-            f"as `sys_platform == \"linux\"`; if the fold leaves operator spacing alone, the file it "
-            f"reddens is a correct one and the red lands on whoever regenerated the export")
-    # The boundary the census does not police, pinned so that changing it is a decision: a line
-    # scoped narrower than declared, and one widened by an `or` to a platform nobody declared, both
-    # name a declared platform and both pass. The second line writes its operators tight as well, so
-    # it pins the fold too - the old fold reported that exact line as unscoped, which is the one
-    # direction in which this change widens what the census accepts. Tightening the comparison to
-    # whole-marker equality - the obvious-looking fix, and the one that would police scope - reddens
-    # this control rather than passing unnoticed, because neither line's marker equals the declared
-    # one.
-    control_scope = _requirements_marker_census(
-        'a-pkg==1.0 ; sys_platform == "linux" and os_name == "posix"\n'
-        'b-pkg==2.0 ; os_name == "plan9" or sys_platform=="linux"\n',
-        ["sys_platform == 'linux'"])
-    if control_scope != (2, [], []):
+            f"the marker census cannot see a gate written with tight operators: "
+            f"{control_spacing}, expected (1, []). `sys_platform==\"win32\"` is the same gate "
+            f"as `sys_platform == \"win32\"`; if the fold leaves operator spacing alone, the "
+            f"file it reddens is a correct one and the red lands on whoever regenerated the "
+            f"export")
+    # The boundaries the census does not police, pinned so that changing them is a decision: a
+    # negatively-scoped marker, a `python_version` gate and an `os_name` gate all name no positive
+    # platform and all pass - the census certifies platform scoping and nothing else. Tightening
+    # it to whole-marker equality, or failing non-platform gates, reddens this control rather than
+    # passing unnoticed.
+    control_boundaries = _requirements_marker_census(
+        'a-pkg==1.0 ; sys_platform != "emscripten" and sys_platform != "win32"\n'
+        'b-pkg==2.0 ; python_full_version >= "3.12"\n'
+        'c-pkg==3.0 ; os_name == "posix"\n',
+        ["win32", "emscripten"])
+    if control_boundaries != (3, []):
         raise AssertionError(
-            f"the marker census stopped accepting a line that names a declared platform without "
-            f"scoping to it exactly: {control_scope}, expected (2, [], []). It certifies that the "
-            f"export still *names* the platforms [tool.uv].environments declares, not that every "
-            f"line is scoped to one of them and only one; scope equivalence was never the check, and "
-            f"if it becomes one, say what a narrower `and` and a widened `or` should each do")
-    # A declared platform that no line mentions is the export having dropped that platform's pins -
-    # a different failure from a line losing its marker, and it has to be named separately.
-    control_absent = _requirements_marker_census(
-        "a-pkg==1.0 ; sys_platform == 'linux'\n",
-        ["sys_platform == 'linux'", "sys_platform == 'darwin'"])
-    if control_absent != (1, [], ["sys_platform == 'darwin'"]):
+            f"the marker census started policing markers outside platform scoping: "
+            f"{control_boundaries}, expected (3, []). A negatively-scoped branch, a "
+            f"`python_version` gate and an `os_name` gate are not the failure this counts; if "
+            f"they become failures, say what an export legitimately writing one should do")
+    # The header reader, on a fixture in the measured lock's own shape: the positive branch names
+    # win32, and emscripten inside the catch-all's negation does not become a positively-resolved
+    # platform - or every negatively-scoped line would read as gated on a platform the lock does
+    # resolve for it.
+    fixture_platforms = _resolution_platforms(
+        'version = 1\n'
+        "resolution-markers = [\n"
+        "    \"sys_platform == 'win32'\",\n"
+        "    \"sys_platform != 'emscripten' and sys_platform != 'win32'\",\n"
+        "]\n")
+    if fixture_platforms != ["win32"]:
         raise AssertionError(
-            f"the census did not report a declared platform that no pin line mentions: "
-            f"{control_absent}, expected (1, [], [\"sys_platform == 'darwin'\"]). If it stays quiet "
-            f"here, an export that dropped a whole platform's lines passes while the install file "
-            f"installs less than the lock resolved")
-    pins, off_platform, absent_platforms = _requirements_marker_census(
-        REQUIREMENTS.read_text(encoding="utf-8"), [str(marker) for marker in environments])
+            f"the resolution-platform reader answered {fixture_platforms} for the fixture "
+            f"header, expected ['win32']")
+    pins, off_platform = _requirements_marker_census(
+        REQUIREMENTS.read_text(encoding="utf-8"), platforms)
     if pins != len(entries):
         # One parser now counts both, so a disagreement here means the file pins one distribution
         # more than once: the dict reader collapses the repeats and the census counts the lines,
@@ -605,20 +615,15 @@ def case_lock_and_install_file_agree() -> None:
             f"repeats and the other does not, and the comparison above is checking part of the file")
     if off_platform:
         raise AssertionError(
-            f"{len(off_platform)} of {pins} pinned lines in {REQUIREMENTS.name} carry no marker "
-            f"naming a platform [tool.uv].environments declares ({[str(m) for m in environments]}), "
-            f"so they are unscoped or scoped elsewhere: {off_platform[:12]}. The image installs from "
-            f"this file with `--no-deps` and would not notice, but the markers are what stop any "
-            f"other `pip install -r` from being handed linux-only wheels, and a resolver that reads "
-            f"the lock's `resolution-markers` header differently writes these same pins without them "
-            f"- which every name/version check above passes. Regenerate with the uv the image pins, "
-            f"not the one on PATH")
-    if absent_platforms:
-        raise AssertionError(
-            f"[tool.uv].environments declares {absent_platforms}, which no pinned line in "
-            f"{REQUIREMENTS.name} mentions: the export carries no pins for a platform the manifest "
-            f"resolves for, so the install file is a subset of the lock and every comparison that "
-            f"walks the lock's own package list would still pass")
+            f"{len(off_platform)} of {pins} pinned lines in {REQUIREMENTS.name} gate on a platform "
+            f"the lock's resolution does not positively resolve for ({platforms}): "
+            f"{off_platform[:12]}. A universal lock's export marks a line only where the dependency "
+            f"graph scopes it, so a gate on an unresolved platform means the file was written "
+            f"against a different lock shape - re-stamped by a resolver that still reads an "
+            f"`environments` restriction, or hand-edited. The image installs from this file with "
+            f"`--no-deps` and would not notice, but the native macOS/Windows runs decision 15 "
+            f"opened are exactly what such a stamp breaks. Regenerate with the command in this "
+            f"file's docstring")
 
     # The pin reader's refusal of a name pinned at two different versions decides whether every
     # comparison in this case holds one version per distribution or whichever line came last - and
@@ -1032,7 +1037,8 @@ def case_image_pins_its_python_patch() -> None:
 
 def _lock_versions() -> dict[str, str]:
     """Locked name -> version for every distribution uv.lock resolved. The lock resolves
-    linux only (`environments` in pyproject.toml), which is the platform the image runs."""
+    universally (the `environments` linux-only restriction is lifted, decision 15); the image
+    runs the linux branch of it and the native macOS/Windows runs install the same closure."""
     data = tomllib.loads(LOCK.read_text(encoding="utf-8"))
     return {_normalized(str(p["name"])): str(p["version"]) for p in data.get("package", [])}
 
@@ -1747,9 +1753,9 @@ def case_ci_builds_from_the_lock_and_asserts_it_is_current() -> None:
     # command with `--locked` exits 1 with "The lockfile at `uv.lock` needs to be updated".
     # `--frozen` reads the lock and never asks whether it still answers the manifest, so the
     # environment the guards ran against is one nothing chose. Case 5 compares the pins the
-    # manifest DECLARES against the lock, which is most of the graph but not the markers, the
-    # `environments` list or anything the resolver adds - the freshness assertion is what covers
-    # the rest, and it costs one flag.
+    # manifest DECLARES against the lock, which is most of the graph but not the markers or
+    # anything the resolver adds - the freshness assertion is what covers the rest, and it costs
+    # one flag.
     synthetic = (
         "jobs:\n  g:\n    steps:\n      - name: build\n        run: uv sync --frozen --extra dev\n"
         "      - name: guard\n        run: |\n          .venv/bin/python tests/x.py\n"
