@@ -295,58 +295,11 @@ Watch the demo video:
    </details>
 
 
-### Qwen3-TTS Voice Cloning Pipeline
+### Narrator Voice (optional, Qwen3-TTS voice cloning)
 
-<details>
-<summary>
-Expand to view
-</summary>
+For the narrator voice, place a WAV reference clip and its transcript in `static_files/narrator_voices/`. The file pair must share the same stem name (e.g. `my_narrator.wav` and `my_narrator.txt`, where the `.txt` contains the exact transcript of the `.wav`). The narrator voice can then be selected in the Gradio UI or passed via CLI. The directory ships with three voice pairs (`default_voice`, `Female Narrator`, `Male Narrator`); drop in your own the same way. The `*.wav` and `*.txt` files you add are gitignored, so nothing you place there will be committed accidentally.
 
-Qwen3-TTS supports a multi-step voice cloning pipeline that generates consistent, unique voices for each character in your audiobook. This is optional — without it, Qwen3-TTS falls back to VoiceDesign mode where voices are described via text instructions but may vary slightly between lines.
-
-The pipeline has three steps that run **after** character identification:
-
-#### Step 1: Generate Voice Design Instructions
-
-Uses an LLM to analyze each character's metadata (gender, age, personality traits, speaking style, sample dialogue) and generate detailed voice design instructions that describe the character's voice using physical vocal properties (pitch, breathiness, resonance, texture, etc.).
-
-```bash
-python generate_voice_designs.py
-```
-
-This writes `voice_design_instruction` fields into `character_gender_map.json` for each character. Voice designs are generated sequentially so that each new design can differentiate from previously generated voices of the same gender.
-
-**Requires:** `CHARACTER_IDENTIFICATION_LLM_*` or `VOICE_DESIGN_LLM_*` env vars configured and a running LLM server.
-
-#### Step 2: Generate Reference Audio Clips
-
-Uses the VoiceDesign model to synthesize a short reference audio clip for each character using their voice design instruction and a representative dialogue line from the book.
-
-```bash
-python generate_reference_clips.py
-```
-
-This creates WAV files in `reference_clips/` and a `reference_clips/mapping.json` that maps character names to their clip paths and reference transcripts.
-
-**Requires:** VoiceDesign model server running (start it with `./scripts/serve_qwen3_tts.sh voicedesign`).
-
-#### Step 3: Generate Audiobook with Voice Cloning
-
-When reference clips exist, the audiobook generation step automatically switches from VoiceDesign to the Base (voice cloning) model. Each line is synthesized by cloning the appropriate character's reference voice.
-
-```bash
-python generate_audiobook.py
-```
-
-Or use the Gradio UI, which handles all steps.
-
-#### Narrator Voice
-
-For the narrator voice, place a WAV reference clip and its transcript in `static_files/narrator_voices/`. The file pair must share the same stem name (e.g. `my_narrator.wav` and `my_narrator.txt`, where the `.txt` contains the exact transcript of the `.wav`). The narrator voice can then be selected in the Gradio UI or passed via CLI.
-
-The directory ships empty — drop in your own WAV+TXT pair before running Qwen3-TTS synthesis with a narrator voice. All `*.wav` and `*.txt` files inside it are gitignored, so nothing you place there will be committed accidentally.
-
-#### Full Pipeline Order
+### Full Pipeline Order (CLI)
 
 ```
 1. python book_to_txt.py                              # Convert book to text
@@ -356,24 +309,7 @@ The directory ships empty — drop in your own WAV+TXT pair before running Qwen3
 5. python generate_audiobook.py                        # Audiobook with voice cloning
 ```
 
-</details>
-
-### Context window size and parallel requests config for character identification and emotion tag addition
-
-<details>
-<summary>
-Expand to view
-</summary>
-
-#### For Character Identification Step
-
-- This step creates batches of data to identify unique characters and then attributes speakers to each line of text. So, this requires lots of context so I recommend having atleast 20,000 context window size for non-thinking models, you may require more context size if you're using a thinking model. Also, this step is sequential for maximum accuracy so you can use set parallel/ max-num-seqs/ max-running-requests to 1 in llama.cpp/ vllm/ sglang to reduce your memory footprint.
-
-#### For Emotion Tag Addition Step
-
-- This step intelligently identifies where emotion tag might be needed to be added and then creates small batches to send to LLM which then returns the emotion tag added text. This step requires atleast 8192 context window with a thinking llm for each request. Also, this step can be parallelized since each batch is independent of each other, so you can make use of parallel/ max-num-seqs/ max-running-requests parameters in llama.cpp/ vllm/ sglang. Make sure that while using parallel param in llama.cpp, you also increase the context window size with the same factor since in llama.cpp, the context is split for each parallel request. So, if you're setting parallel to 8 in llama.cpp then set context size to 8 x 8192 = 65536. 
-
-</details>
+The Gradio UI handles all steps; the CLI path is for running the stages yourself. Steps 3-4 are the Qwen3-TTS voice-cloning additions — without them, Qwen3-TTS falls back to VoiceDesign mode, where voices are described via text instructions but may vary slightly between lines.
 
 ### LLM Model Recommendations
 
@@ -385,7 +321,7 @@ Expand to view
 - **Basalt — if your GPU is Blackwell** (sm_120): [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt). Speaks the OpenAI and Anthropic APIs, keeps the MoE experts that do not fit in VRAM in system RAM, and runs from its own model file — download `Qwen4-35B-A3B-NVFP4.basalt` from [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (Basalt's format, not GGUF).
 - **llama.cpp — the fallback route, the most compatible:** serves the same unsloth GGUFs through its OpenAI-compatible server.
 
-Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — I serve it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the per-step minimums above — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `high`.
+Point each `*_LLM_BASE_URL` at that server and set each `*_LLM_MODEL_NAME` to the exact identifier the server serves — I serve it as `Qwen4-35B-A3B RadixArk NVFP4`, which is also the app's built-in default. Give it a context window covering the app's per-step batches — `MAX_CONTEXT_WINDOW` defaults to 90,000 (`utils/llm_settings.py:122`). The server is started WITHOUT reasoning baked into the chat template, and the app sends thinking plus the reasoning level per request, so each pipeline step runs at the level it was tuned for: batch character extraction, voice design, protagonist ID and emotion tags at `xhigh`, and the per-line speaker-matching hot path at `high`.
 
 Use these env settings with it:
 
