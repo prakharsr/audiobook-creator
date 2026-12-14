@@ -120,7 +120,7 @@ def save_book_wrapper(text_content):
     
     try:
         save_book(text_content)
-        return gr.Info("📖 Book saved successfully as 'converted_book.txt'!", duration=10)
+        return gr.Info("Book saved successfully as 'converted_book.txt'!", duration=10)
     except Exception as e:
         print(e)
         traceback.print_exc()
@@ -421,9 +421,9 @@ def poll_pipeline_status():
 
     emotion_done = state.get("emotion_tags", {}).get("status") == "completed"
     emotion_display_value = (
-        "\u2705 Emotion tags processed - will be used in audiobook"
+        "Emotion tags processed - will be used in audiobook"
         if emotion_done
-        else "\u274c No emotion tags - standard narration will be used"
+        else "No emotion tags - standard narration will be used"
     )
 
     audiobook_path = None
@@ -451,7 +451,7 @@ def poll_pipeline_status():
     )
 
 with gr.Blocks() as gradio_app:
-    gr.Markdown("# 📖 Audiobook Creator")
+    gr.Markdown("# Audiobook Creator")
     gr.Markdown("Create professional audiobooks from your ebooks in just a few steps.")
     
     # Get TTS configuration from environment variables
@@ -460,7 +460,7 @@ with gr.Blocks() as gradio_app:
     
     with gr.Row():
         with gr.Column(scale=1):
-            gr.Markdown('<div class="step-heading">📚 Step 1: Book Details</div>')
+            gr.Markdown('<div class="step-heading">Step 1: Book Details</div>')
             
             book_title = gr.Textbox(
                 label="Book Title", 
@@ -483,7 +483,7 @@ with gr.Blocks() as gradio_app:
 
     with gr.Row():
         with gr.Column():
-            gr.Markdown('<div class="step-heading">✂️ Step 2: Extract & Edit Content</div>')
+            gr.Markdown('<div class="step-heading">Step 2: Extract & Edit Content</div>')
             
             convert_btn = gr.Button("Extract Text", variant="primary")
             
@@ -496,8 +496,8 @@ with gr.Blocks() as gradio_app:
             
             # Navigation buttons for the textbox
             with gr.Row():
-                top_btn = gr.Button("↑ Go to Top", size="sm", variant="secondary")
-                bottom_btn = gr.Button("↓ Go to Bottom", size="sm", variant="secondary")
+                top_btn = gr.Button("Go to Top", size="sm", variant="secondary")
+                bottom_btn = gr.Button("Go to Bottom", size="sm", variant="secondary")
             
             text_output = gr.Textbox(
                 label="Edit Book Content", 
@@ -511,7 +511,7 @@ with gr.Blocks() as gradio_app:
 
     with gr.Row():
         with gr.Column():
-            gr.Markdown('<div class="step-heading">🧩 Step 3: Character Identification (Optional - Requires LLM)</div>')
+            gr.Markdown('<div class="step-heading">Step 3: Character Identification (Optional - Requires LLM)</div>')
             
             identify_btn = gr.Button("Identify Characters", variant="primary")
 
@@ -602,7 +602,7 @@ with gr.Blocks() as gradio_app:
     emotion_tags_visible = current_tts_engine == "orpheus"
     with gr.Row(visible=emotion_tags_visible):
         with gr.Column():
-            gr.Markdown('<div class="step-heading">🎭 Step 3.5: Add Emotion Tags (Optional - Requires LLM)</div>')
+            gr.Markdown('<div class="step-heading">Step 3.5: Add Emotion Tags (Optional - Requires LLM)</div>')
             
             emotion_tags_btn = gr.Button("Add Emotion Tags", variant="primary")
             
@@ -631,7 +631,7 @@ with gr.Blocks() as gradio_app:
 
     with gr.Row():
         with gr.Column():
-            gr.Markdown('<div class="step-heading">🎧 Step 4: Generate Audiobook</div>')
+            gr.Markdown('<div class="step-heading">Step 4: Generate Audiobook</div>')
 
             with gr.Accordion("Qwen3-TTS: start the Base/Clone server first", open=True, visible=(current_tts_engine == "qwen3-tts")):
                 gr.Markdown("""
@@ -682,8 +682,8 @@ with gr.Blocks() as gradio_app:
             
             with gr.Group(visible=emotion_tags_visible) as emotion_tags_group:
                 emotion_tags_status_display = gr.Radio(
-                    choices=["✅ Emotion tags processed - will be used in audiobook", "❌ No emotion tags - standard narration will be used"],
-                    value="❌ No emotion tags - standard narration will be used",  # Always start with default
+                    choices=["Emotion tags processed - will be used in audiobook", "No emotion tags - standard narration will be used"],
+                    value="No emotion tags - standard narration will be used",  # Always start with default
                     label="Emotion Tags Status",
                     interactive=False,
                     info="This will update automatically when you process emotion tags in Step 3.5"
@@ -739,7 +739,7 @@ with gr.Blocks() as gradio_app:
             
             # Add a new File component for downloading the audiobook
             with gr.Group(visible=False) as download_box:
-                gr.Markdown("### 📥 Download Your Audiobook")
+                gr.Markdown("### Download Your Audiobook")
                 audiobook_file = gr.File(
                     label="Download Generated Audiobook",
                     interactive=False,
