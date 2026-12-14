@@ -25,6 +25,7 @@ Watch the demo video:
 2. **Character Identification and Metadata Generation (`identify_characters_and_output_book_to_jsonl.py`)**:
    - Step 1: Identifies unique characters and their age, gender, personality traits, and speaking style using an LLM via an OpenAI-compatible API.
    - Step 2: Attributes the speakers identified in each line of text using the characters identified in step 1 using an LLM via an OpenAI-compatible API.
+   - Names are resolved against the whole book (a same-person LLM judgment backed by how often each spelling occurs in the book, plus pure book-grounding renames), each character's description is consolidated into a final identity, and the step checkpoints per batch so an interrupted run resumes.
    - Outputs two files:
      - `speaker_attributed_book.jsonl`: Each line of text annotated with the identified speaker.
      - `character_gender_map.json`: Metadata about characters, including name, age, gender, gender score, and (when generated in step 3) a voice design instruction for Qwen3-TTS.
