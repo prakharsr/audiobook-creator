@@ -51,6 +51,12 @@ _test_tmp/
 # never shipped): throughput probes, ASR verifiers, vendored reference docs.
 scratch/
 
+# The run's records - the decisions log and the live status board - are development
+# material on the maintainer's box, not shipped content (operator decision
+# 2026-12-14). The strip removed docs/ from the branch history before its first
+# push; the working copies live at scratch/docs-private/.
+docs/
+
 # Provenance note for the live serving environment (a pip freeze of the editable
 # source build). The serving stack is deliberately absent from uv.lock and
 # requirements.txt - keeping it out is what makes the app lock GPU-portable - so the
