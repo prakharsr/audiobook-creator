@@ -261,7 +261,7 @@ def normalize_line_breaks(text):
 def save_book(edited_text):
     with open("converted_book.txt", "w", encoding="utf-8") as fout:
         fout.write(edited_text)
-    return "📖 Book saved successfully as 'converted_book.txt'! You can now proceed to the next optional step (Identifying Characters) or move onto Audiobook generation"
+    return "Book saved successfully as 'converted_book.txt'! You can now proceed to the next optional step (Identifying Characters) or move onto Audiobook generation"
 
 def process_book_and_extract_text(
     book_path: str,
@@ -300,45 +300,45 @@ def main():
     # Check if a path is provided via command-line arguments
     if len(sys.argv) > 1:
         book_path = sys.argv[1]
-        print(f"📂 Using book file from command-line argument: **{book_path}**")
+        print(f"Using book file from command-line argument: **{book_path}**")
     else:
         # Ask user for book file path if not provided
-        input_path = input("\n📖 Enter the **path to the book file** (Press Enter to use default): ").strip()
+        input_path = input("\nEnter the **path to the book file** (Press Enter to use default): ").strip()
         if input_path:
             book_path = input_path
-        print(f"📂 Using book file: **{book_path}**")
+        print(f"Using book file: **{book_path}**")
 
     # Early validation of book path
-    print("🔍 Validating book file...")
+    print("Validating book file...")
     if not validate_book_path(book_path):
-        print(f"❌ **Book validation failed**: Invalid or inaccessible book file: {book_path}")
-        print("\n💡 **Troubleshooting Tips:**")
+        print(f"**Book validation failed**: Invalid or inaccessible book file: {book_path}")
+        print("\n**Troubleshooting Tips:**")
         print("   • Ensure the book file path is correct and the file exists")
         print("   • Check that the file is readable and not corrupted")
         print("   • Verify file permissions")
         return
         
-    print("✅ Book file validation successful!")
-    print("✅ Book path set. Proceeding...\n")
+    print("Book file validation successful!")
+    print("Book path set. Proceeding...\n")
 
-    print("\n🔧 Text Decoding Options:\n")
+    print("\nText Decoding Options:\n")
 
     text_decoding_option = input(
-        "❓ Do you want to extract and decode the text using textract or calibre ?\n"
-        "📌 Use calibre for better formatted results, wider compatibility for ebook formats and if you have it installed.\n"
-        "➡️ Answer (textract/calibre). Default is **textract**: "
+        "Do you want to extract and decode the text using textract or calibre ?\n"
+        "Use calibre for better formatted results, wider compatibility for ebook formats and if you have it installed.\n"
+        "Answer (textract/calibre). Default is **textract**: "
     ).strip().lower()
 
-    print("✍️ Decoding the book...\n")
+    print("Decoding the book...\n")
 
     if(text_decoding_option == "calibre"):
         is_calibre_installed = check_if_calibre_is_installed()
 
         if not is_calibre_installed:
-            print("⚠️ Calibre is not installed. Please install it first and make sure **calibre** and **ebook-convert** commands are available in your PATH.")
+            print("Calibre is not installed. Please install it first and make sure **calibre** and **ebook-convert** commands are available in your PATH.")
             return
     else:
-        print("✅ Using textract to decode the book...\n")
+        print("Using textract to decode the book...\n")
     
     text = None
 
@@ -347,40 +347,40 @@ def main():
 
     # Ask user if they want to extract main content
     have_to_extract_main_content = input(
-        "❓ Do you want to extract the **main content** of the book? (Optional)\n"
-        "📌 You can also do this step manually for finer control over the audiobook text.\n"
-        "➡️ Answer (yes/no). Default is **no**: "
+        "Do you want to extract the **main content** of the book? (Optional)\n"
+        "You can also do this step manually for finer control over the audiobook text.\n"
+        "Answer (yes/no). Default is **no**: "
     ).strip().lower()
 
     if have_to_extract_main_content == "yes":
-        start_marker = input("🔹 Enter the **start marker** for the main content (case-sensitive): Default is **PROLOGUE** :").strip()
+        start_marker = input("Enter the **start marker** for the main content (case-sensitive): Default is **PROLOGUE** :").strip()
         if(not start_marker):
             start_marker = "PROLOGUE"
-        end_marker = input("🔹 Enter the **end marker** for the main content (case-sensitive): Default is **ABOUT THE AUTHOR** :").strip()
+        end_marker = input("Enter the **end marker** for the main content (case-sensitive): Default is **ABOUT THE AUTHOR** :").strip()
         if(not end_marker):
             end_marker = "ABOUT THE AUTHOR"
         text = extract_main_content(text, start_marker=start_marker, end_marker=end_marker)
-        print("✅ Main content has been extracted!\n")
+        print("Main content has been extracted!\n")
 
-    print("\n🚀 Processing complete!\n")
+    print("\nProcessing complete!\n")
 
     with open("converted_book.txt", 'w', encoding='utf-8') as fout:
         fout.write(text)
 
-        print("📖 Your book has been successfully cleaned and converted!")
-        print("✅ Saved as: converted_book.txt (in the current working directory)\n")
+        print("Your book has been successfully cleaned and converted!")
+        print("Saved as: converted_book.txt (in the current working directory)\n")
 
-        print("🔍 Please manually review the converted book and remove any unnecessary content.\n")
+        print("Please manually review the converted book and remove any unnecessary content.\n")
 
-        print("🎭 Next Steps:")
+        print("Next Steps:")
         print("  - If you want **multiple voices**, run:")
-        print("    ➜ `python identify_characters_and_output_book_to_jsonl.py`")
+        print("    `python identify_characters_and_output_book_to_jsonl.py`")
         print("    (This script will identify characters and assign gender & age scores.)\n")
         print("  - If you want a **single voice**, directly run:")
-        print("    ➜ `python generate_audiobook.py`")
+        print("    `python generate_audiobook.py`")
         print("    (This will generate the audiobook immediately.)\n")
 
-        print("🚀 Happy audiobook creation!")
+        print("Happy audiobook creation!")
 
 if __name__ == "__main__":
     main()

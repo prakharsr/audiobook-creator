@@ -389,9 +389,9 @@ async def generate_audio_with_single_voice(output_format, narrator_gender, gener
         is_valid, error_message, metadata = validate_book_for_m4b_generation(book_path)
         
         if not is_valid:
-            raise ValueError(f"❌ Book validation failed: {error_message}")
+            raise ValueError(f"Book validation failed: {error_message}")
             
-        yield f"✅ Book validation successful! Title: {metadata.get('Title', 'Unknown')}, Author: {metadata.get('Author(s)', 'Unknown')}"
+        yield f"Book validation successful! Title: {metadata.get('Title', 'Unknown')}, Author: {metadata.get('Author(s)', 'Unknown')}"
 
     # Check if emotion tags should be used and if they have been pre-applied
     if add_emotion_tags and os.path.exists("tag_added_lines_chunks.txt"):
@@ -687,9 +687,9 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
         is_valid, error_message, metadata = validate_book_for_m4b_generation(book_path)
         
         if not is_valid:
-            raise ValueError(f"❌ Book validation failed: {error_message}")
+            raise ValueError(f"Book validation failed: {error_message}")
             
-        yield f"✅ Book validation successful! Title: {metadata.get('Title', 'Unknown')}, Author: {metadata.get('Author(s)', 'Unknown')}"
+        yield f"Book validation successful! Title: {metadata.get('Title', 'Unknown')}, Author: {metadata.get('Author(s)', 'Unknown')}"
     
     file_path = 'speaker_attributed_book.jsonl'
     json_data_array = []
@@ -708,9 +708,9 @@ async def generate_audio_with_multiple_voices(output_format, narrator_gender, ge
     if add_emotion_tags:
         success, json_data_array, message = apply_emotion_tags_to_multi_voice_data(json_data_array)
         if success:
-            yield f"✅ {message}"
+            yield f"{message}"
         else:
-            yield f"⚠️ {message}"
+            yield f"{message}"
             yield "Falling back to original text without emotion tags"
     else:
         # Check if emotion tags exist in the original JSONL data and remove them if user doesn't want them
@@ -985,34 +985,34 @@ async def process_audiobook_generation(voice_option, narrator_gender, output_for
 
     try:
         if voice_option == "Single Voice":
-            yield "\n🎧 Generating audiobook with a **single voice**..."
+            yield "\nGenerating audiobook with a **single voice**..."
             await asyncio.sleep(1)
             async for line in generate_audio_with_single_voice(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
                 yield line
         elif voice_option == "Multi-Voice":
-            yield "\n🎭 Generating audiobook with **multiple voices**..."
+            yield "\nGenerating audiobook with **multiple voices**..."
             await asyncio.sleep(1)
             async for line in generate_audio_with_multiple_voices(output_format.lower(), narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
                 yield line
 
-        yield "\n🎧 Audiobook is generated ! You can now download it in the Download section below. Click on the blue download link next to the file name."
+        yield "\nAudiobook is generated ! You can now download it in the Download section below. Click on the blue download link next to the file name."
         
     except ValueError as e:
         # Handle validation errors specifically
         error_msg = str(e)
         if "Book validation failed" in error_msg:
-            yield f"\n❌ **Book Validation Error**: {error_msg}"
-            yield "\n💡 **Troubleshooting Tips:**"
+            yield f"\n**Book Validation Error**: {error_msg}"
+            yield "\n**Troubleshooting Tips:**"
             yield "   • Ensure the book file path is correct and the file exists"
             yield "   • Verify the book file is a supported ebook format (EPUB, MOBI, PDF, etc.)"
             yield "   • Check that Calibre is properly installed and ebook-meta command is available"
             yield "   • Make sure the book file is not corrupted"
             yield "   • Ensure the book file contains extractable metadata and cover image"
         else:
-            yield f"\n❌ **Validation Error**: {error_msg}"
+            yield f"\n**Validation Error**: {error_msg}"
         raise e
     except Exception as e:
-        yield f"\n❌ **Unexpected Error**: {str(e)}"
+        yield f"\n**Unexpected Error**: {str(e)}"
         raise e
 
 async def main():
@@ -1024,48 +1024,48 @@ async def main():
     output_format = "aac"
 
     # Prompt user for voice selection
-    print("\n🎙️ **Audiobook Voice Selection**")
-    voice_option = input("🔹 Enter **1** for **Single Voice** or **2** for **Multiple Voices**: ").strip()
+    print("\n**Audiobook Voice Selection**")
+    voice_option = input("Enter **1** for **Single Voice** or **2** for **Multiple Voices**: ").strip()
 
     # Prompt user for audiobook type selection
-    print("\n🎙️ **Audiobook Type Selection**")
-    print("🔹 Do you want the audiobook in M4B format (the standard format for audiobooks) with chapter timestamps and embedded book cover ? (Needs calibre and ffmpeg installed)")
-    print("🔹 OR do you want a standard audio file in either of ['aac', 'm4a', 'mp3', 'wav', 'opus', 'flac', 'pcm'] formats without any of the above features ?")
-    audiobook_type_option = input("🔹 Enter **1** for **M4B audiobook format** or **2** for **Standard Audio File**: ").strip()
+    print("\n**Audiobook Type Selection**")
+    print("Do you want the audiobook in M4B format (the standard format for audiobooks) with chapter timestamps and embedded book cover ? (Needs calibre and ffmpeg installed)")
+    print("OR do you want a standard audio file in either of ['aac', 'm4a', 'mp3', 'wav', 'opus', 'flac', 'pcm'] formats without any of the above features ?")
+    audiobook_type_option = input("Enter **1** for **M4B audiobook format** or **2** for **Standard Audio File**: ").strip()
 
     if audiobook_type_option == "1":
         is_calibre_installed = check_if_calibre_is_installed()
 
         if not is_calibre_installed:
-            print("⚠️ Calibre is not installed. Please install it first and make sure **calibre** and **ebook-meta** commands are available in your PATH.")
+            print("Calibre is not installed. Please install it first and make sure **calibre** and **ebook-meta** commands are available in your PATH.")
             return
         
         is_ffmpeg_installed = check_if_ffmpeg_is_installed()
 
         if not is_ffmpeg_installed:
-            print("⚠️ FFMpeg is not installed. Please install it first and make sure **ffmpeg** and **ffprobe** commands are available in your PATH.")
+            print("FFMpeg is not installed. Please install it first and make sure **ffmpeg** and **ffprobe** commands are available in your PATH.")
             return
 
         # Check if a path is provided via command-line arguments
         if len(sys.argv) > 1:
             book_path = sys.argv[1]
-            print(f"📂 Using book file from command-line argument: **{book_path}**")
+            print(f"Using book file from command-line argument: **{book_path}**")
         else:
             # Ask user for book file path if not provided
-            input_path = input("\n📖 Enter the **path to the book file**, needed for metadata and cover extraction. (Press Enter to use default): ").strip()
+            input_path = input("\nEnter the **path to the book file**, needed for metadata and cover extraction. (Press Enter to use default): ").strip()
             if input_path:
                 book_path = input_path
-            print(f"📂 Using book file: **{book_path}**")
+            print(f"Using book file: **{book_path}**")
 
-        print("✅ Book path set. Proceeding...\n")
+        print("Book path set. Proceeding...\n")
         
         # Early validation of the book file for M4B generation
-        print("🔍 Validating book file for M4B audiobook generation...")
+        print("Validating book file for M4B audiobook generation...")
         is_valid, error_message, metadata = validate_book_for_m4b_generation(book_path)
         
         if not is_valid:
-            print(f"❌ **Book validation failed**: {error_message}")
-            print("\n💡 **Troubleshooting Tips:**")
+            print(f"**Book validation failed**: {error_message}")
+            print("\n**Troubleshooting Tips:**")
             print("   • Ensure the book file path is correct and the file exists")
             print("   • Verify the book file is a supported ebook format (EPUB, MOBI, PDF, etc.)")
             print("   • Check that Calibre is properly installed and ebook-meta command is available")
@@ -1073,7 +1073,7 @@ async def main():
             print("   • Ensure the book file contains extractable metadata and cover image")
             return
             
-        print("✅ **Book validation successful!**")
+        print("**Book validation successful!**")
         print(f"   • Title: {metadata.get('Title', 'Unknown')}")
         print(f"   • Author: {metadata.get('Author(s)', 'Unknown')}")
         print("   • Cover image: Successfully extracted")
@@ -1082,19 +1082,19 @@ async def main():
         generate_m4b_audiobook_file = True
     else:
         # Prompt user for audio format selection
-        print("\n🎙️ **Audiobook Output Format Selection**")
-        output_format = input("🔹 Choose between ['aac', 'm4a', 'mp3', 'wav', 'opus', 'flac', 'pcm']. ").strip()
+        print("\n**Audiobook Output Format Selection**")
+        output_format = input("Choose between ['aac', 'm4a', 'mp3', 'wav', 'opus', 'flac', 'pcm']. ").strip()
 
         if(output_format not in ["aac", "m4a", "mp3", "wav", "opus", "flac", "pcm"]):
-            print("\n⚠️ Invalid output format! Please choose from the give options")
+            print("\nInvalid output format! Please choose from the give options")
             return
         
     # Prompt user for narrator's gender selection
-    print("\n🎙️ **Audiobook Narrator Voice Selection**")
-    narrator_gender = input("🔹 Enter **male** if you want the book to be read in a male voice or **female** if you want the book to be read in a female voice: ").strip()
+    print("\n**Audiobook Narrator Voice Selection**")
+    narrator_gender = input("Enter **male** if you want the book to be read in a male voice or **female** if you want the book to be read in a female voice: ").strip()
 
     if narrator_gender not in ["male", "female"]:
-        print("\n⚠️ Invalid narrator gender! Please choose from the give options")
+        print("\nInvalid narrator gender! Please choose from the give options")
         return
 
     # Prompt user for narrator voice selection (qwen3-tts voice cloning)
@@ -1102,50 +1102,50 @@ async def main():
     if TTS_MODEL == "qwen3-tts":
         available_voices = scan_narrator_voices()
         if available_voices:
-            print("\n🎤 **Available Narrator Voices (for voice cloning):**")
+            print("\n**Available Narrator Voices (for voice cloning):**")
             for i, v in enumerate(available_voices, 1):
                 print(f"   {i}. {v}")
-            choice = input("🔹 Enter the number of the narrator voice to use (or press Enter to skip): ").strip()
+            choice = input("Enter the number of the narrator voice to use (or press Enter to skip): ").strip()
             if choice.isdigit() and 1 <= int(choice) <= len(available_voices):
                 narrator_voice_name = available_voices[int(choice) - 1]
-                print(f"✅ Selected narrator voice: {narrator_voice_name}")
+                print(f"Selected narrator voice: {narrator_voice_name}")
 
     # Prompt user for emotion tags option if using Orpheus TTS
     add_emotion_tags = False
     if TTS_MODEL.lower() == "orpheus":
-        print("\n🎭 **Emotion Tags Enhancement (Orpheus TTS)**")
-        print("🔹 Emotion tags add natural expressions like laughter, sighs, gasps to your audiobook")
-        print("🔹 Available tags: <laugh>, <chuckle>, <sigh>, <cough>, <sniffle>, <groan>, <yawn>, <gasp>")
-        emotion_tags_option = input("🔹 Do you want to use emotion tags in the audiobook? Enter **yes** or **no**: ").strip().lower()
+        print("\n**Emotion Tags Enhancement (Orpheus TTS)**")
+        print("Emotion tags add natural expressions like laughter, sighs, gasps to your audiobook")
+        print("Available tags: <laugh>, <chuckle>, <sigh>, <cough>, <sniffle>, <groan>, <yawn>, <gasp>")
+        emotion_tags_option = input("Do you want to use emotion tags in the audiobook? Enter **yes** or **no**: ").strip().lower()
         
         if emotion_tags_option in ["yes", "y", "true", "1"]:
             add_emotion_tags = True
-            print("✅ Emotion tags will be used in the audiobook!")
+            print("Emotion tags will be used in the audiobook!")
         else:
-            print("ℹ️ Emotion tags disabled. Standard narration will be used.")
+            print("Emotion tags disabled. Standard narration will be used.")
     else:
-        print(f"\nℹ️ **Note**: Emotion tags are only available with Orpheus TTS. Current engine: {TTS_MODEL}")
+        print(f"\n**Note**: Emotion tags are only available with Orpheus TTS. Current engine: {TTS_MODEL}")
 
     start_time = time.time()
 
     if voice_option == "1":
-        print("\n🎧 Generating audiobook with a **single voice**...")
+        print("\nGenerating audiobook with a **single voice**...")
         async for line in generate_audio_with_single_voice(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
             print(line)
     elif voice_option == "2":
-        print("\n🎭 Generating audiobook with **multiple voices**...")
+        print("\nGenerating audiobook with **multiple voices**...")
         async for line in generate_audio_with_multiple_voices(output_format, narrator_gender, generate_m4b_audiobook_file, book_path, add_emotion_tags, narrator_voice_name=narrator_voice_name):
             print(line)
     else:
-        print("\n⚠️ Invalid option! Please restart and enter either **1** or **2**.")
+        print("\nInvalid option! Please restart and enter either **1** or **2**.")
         return
 
-    print(f"\n🎧 Audiobook is generated ! The audiobook is saved as **audiobook.{'m4b' if generate_m4b_audiobook_file else output_format}** in the **generated_audiobooks** directory in the current folder.")
+    print(f"\nAudiobook is generated ! The audiobook is saved as **audiobook.{'m4b' if generate_m4b_audiobook_file else output_format}** in the **generated_audiobooks** directory in the current folder.")
 
     end_time = time.time()
 
     execution_time = end_time - start_time
-    print(f"\n⏱️ **Execution Time:** {execution_time:.6f} seconds\n✅ Audiobook generation complete!")
+    print(f"\n**Execution Time:** {execution_time:.6f} seconds\nAudiobook generation complete!")
 
 if __name__ == "__main__":
     asyncio.run(main())

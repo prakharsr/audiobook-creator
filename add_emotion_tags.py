@@ -40,12 +40,12 @@ async def process_emotion_tags(characters_identified):
     
     # Check if TTS engine supports emotion tags
     if TTS_MODEL.lower() != "orpheus":
-        yield f"❌ Emotion tags are only supported with Orpheus TTS engine. Current engine: {TTS_MODEL}"
+        yield f"Emotion tags are only supported with Orpheus TTS engine. Current engine: {TTS_MODEL}"
         return
     
     # Check if converted book exists
     if not os.path.exists("converted_book.txt"):
-        yield "❌ No converted book found. Please extract text first."
+        yield "No converted book found. Please extract text first."
         return
     
     print(f"Characters identified value: {characters_identified}")
@@ -67,19 +67,19 @@ async def process_emotion_tags(characters_identified):
                         "speaker": "narrator"
                     })
 
-        yield "🎭 Adding emotion tags to the book text..."
-        yield "📖 Loaded book text for emotion enhancement"
+        yield "Adding emotion tags to the book text..."
+        yield "Loaded book text for emotion enhancement"
         
         # Process the text with emotion tags
         async for progress in process_emotion_tags_for_jsonl_data(jsonl):
             yield progress
         
-        yield "✅ Emotion tags processing completed successfully!"
-        yield "📁 Enhanced text saved to tag_added_lines_chunks.txt"
-        yield "ℹ️ Enhanced text can now be used with both single-voice and multi-voice generation"
+        yield "Emotion tags processing completed successfully!"
+        yield "Enhanced text saved to tag_added_lines_chunks.txt"
+        yield "Enhanced text can now be used with both single-voice and multi-voice generation"
         
     except Exception as e:
-        yield f"❌ Error processing emotion tags: {str(e)}"
+        yield f"Error processing emotion tags: {str(e)}"
         raise e
 
 async def main():
@@ -90,24 +90,24 @@ async def main():
     
     # Check if TTS engine supports emotion tags
     if TTS_MODEL.lower() != "orpheus":
-        print(f"❌ Emotion tags are only supported with Orpheus TTS engine. Current engine: {TTS_MODEL}")
+        print(f"Emotion tags are only supported with Orpheus TTS engine. Current engine: {TTS_MODEL}")
         print("Please update your .env file to set TTS_MODEL=orpheus")
         return
     
-    print("🎭 **Audiobook Creator - Emotion Tags Enhancement**")
+    print("**Audiobook Creator - Emotion Tags Enhancement**")
     print("="*60)
-    print("📖 This process enhances your book text with emotion tags")
-    print("🎯 The enhanced text can be used with any voice configuration")
+    print("This process enhances your book text with emotion tags")
+    print("The enhanced text can be used with any voice configuration")
     print()
     
     try:
         async for progress in process_emotion_tags():
             print(progress)
         
-        print("💡 You can now generate audiobooks with enhanced emotional expression!")
+        print("You can now generate audiobooks with enhanced emotional expression!")
         
     except Exception as e:
-        print(f"\n❌ Error processing emotion tags: {str(e)}")
+        print(f"\nError processing emotion tags: {str(e)}")
         import traceback
         traceback.print_exc()
 

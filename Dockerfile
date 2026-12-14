@@ -46,7 +46,7 @@ RUN pip install uv==0.13.4
 # Install Calibre
 RUN curl -sS https://download.calibre-ebook.com/linux-installer.sh | sh /dev/stdin
 
-# ✅ Make Calibre CLI tools globally accessible
+# Make Calibre CLI tools globally accessible
 RUN ln -s /opt/calibre/ebook-convert /usr/local/bin/ebook-convert && \
     ln -s /opt/calibre/ebook-meta /usr/local/bin/ebook-meta
 
@@ -66,7 +66,7 @@ RUN uv pip install --system --no-cache-dir --no-deps -r requirements.txt
 # Copy the rest of the application files
 COPY . .
 
-# ✅ Create the `generated_audiobooks` directory
+# Create the `generated_audiobooks` directory
 RUN mkdir -p /app/generated_audiobooks
 
 # Expose the port

@@ -379,11 +379,11 @@ def get_tokenizer():
             # Use cl100k_base encoding (used by GPT-4, GPT-3.5-turbo, etc.)
             # Provides good approximation for most modern LLMs
             _TOKENIZER = tiktoken.get_encoding("cl100k_base")
-            print("✅ Initialized tiktoken (cl100k_base) for token counting")
-            print("📊 Token Configuration:")
+            print("Initialized tiktoken (cl100k_base) for token counting")
+            print("Token Configuration:")
             print(f"   API Context Window: {MAX_CONTEXT_WINDOW} tokens")
         except Exception as e:
-            print(f"⚠️  Failed to initialize tokenizer: {e}")
+            print(f" Failed to initialize tokenizer: {e}")
     return _TOKENIZER
 
 def count_tokens(text: str) -> int:
@@ -890,15 +890,15 @@ def ground_character_names(character_map: Dict[str, Dict], book_text: str, finge
             entry = character_map.pop(key)
             if new_name in character_map:
                 character_map[new_name] = _merge_character_entry(entry, character_map[new_name], new_name, fingerprint)
-                print(f"📖 Book grounding: merged '{key}' into existing '{new_name}' (zero occurrences of the old spelling)")
+                print(f"Book grounding: merged '{key}' into existing '{new_name}' (zero occurrences of the old spelling)")
             else:
                 entry["name"] = new_name
                 character_map[new_name] = entry
-                print(f"📖 Book grounding: renamed '{key}' -> '{new_name}' (zero occurrences of the old spelling)")
+                print(f"Book grounding: renamed '{key}' -> '{new_name}' (zero occurrences of the old spelling)")
         elif len(qualifying) > 1:
-            print(f"⚠️  Book grounding: '{key}' has zero occurrences and multiple qualifying book spellings {qualifying} - kept")
+            print(f" Book grounding: '{key}' has zero occurrences and multiple qualifying book spellings {qualifying} - kept")
         else:
-            print(f"📖 Book grounding: no occurrence-backed variant for '{key}' - kept")
+            print(f"Book grounding: no occurrence-backed variant for '{key}' - kept")
 
 
 class _NameDisambiguationWithReason(BaseModel):
@@ -990,10 +990,10 @@ async def disambiguate_character_name(
     ).hexdigest()
     if cache_key in _DISAMBIGUATION_CACHE:
         resolved = _DISAMBIGUATION_CACHE[cache_key]
-        print(f"🔁 Name disambiguation cache hit for '{char_name}' -> {resolved or 'none of these'}")
+        print(f"Name disambiguation cache hit for '{char_name}' -> {resolved or 'none of these'}")
         return resolved
 
-    print(f"🔀 Name disambiguation (cache miss) for '{char_name}': candidates {', '.join(candidate_keys)}")
+    print(f"Name disambiguation (cache miss) for '{char_name}': candidates {', '.join(candidate_keys)}")
     provider = OpenAIProvider(openai_client=async_openai_client)
     model = LlamaCppCompatibleChatModel(model_name, provider=provider)
     agent = Agent(
@@ -1005,7 +1005,7 @@ async def disambiguate_character_name(
     )
     result = await agent.run(user_prompt)
     token_usage = result.usage()
-    print(f"📊 Name Disambiguation - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
+    print(f"Name Disambiguation - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
 
     candidate_id = result.output.candidate_id
     if 1 <= candidate_id <= len(candidate_keys):
@@ -1013,10 +1013,10 @@ async def disambiguate_character_name(
     elif candidate_id == 0:
         resolved = None
     else:
-        print(f"⚠️  Name disambiguation returned out-of-range candidate_id={candidate_id} for '{char_name}' - treating as none of these")
+        print(f" Name disambiguation returned out-of-range candidate_id={candidate_id} for '{char_name}' - treating as none of these")
         resolved = None
     _DISAMBIGUATION_CACHE[cache_key] = resolved
-    print(f"✂️  Name disambiguation for '{char_name}' -> {resolved or 'none of these'}")
+    print(f" Name disambiguation for '{char_name}' -> {resolved or 'none of these'}")
     return resolved
 
 
@@ -1115,7 +1115,7 @@ async def consolidate_character_descriptions(
         description = _CONSOLIDATION_CACHE.get(cache_key)
         if description is None:
             try:
-                print(f"🧭 Consolidating description for '{name}'")
+                print(f"Consolidating description for '{name}'")
                 provider = OpenAIProvider(openai_client=async_openai_client)
                 model = LlamaCppCompatibleChatModel(model_name, provider=provider)
                 agent = Agent(
@@ -1127,7 +1127,7 @@ async def consolidate_character_descriptions(
                 )
                 result = await agent.run(user_prompt)
                 token_usage = result.usage()
-                print(f"📊 Description Consolidation - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
+                print(f"Description Consolidation - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
                 description = result.output.description.strip()
             except Exception as e:
                 if is_systemic_llm_failure(e):
@@ -1139,7 +1139,7 @@ async def consolidate_character_descriptions(
                 # Content-level failure (bad schema after retries, 4xx, ...):
                 # degrade to the accumulated description and continue, like the
                 # per-item handling in Pass 1 / Pass 2.
-                print(f"⚠️  Consolidation failed for '{name}' - keeping the accumulated description: {e}")
+                print(f" Consolidation failed for '{name}' - keeping the accumulated description: {e}")
                 traceback.print_exc()
             else:
                 _CONSOLIDATION_CACHE[cache_key] = description
@@ -1255,13 +1255,13 @@ async def resolve_and_apply_characters(
                 # (cost guard; the finder's abbreviation rule covers nickname INSERTs).
                 candidates = [k for k in character_map if k not in ("narrator", "unknown")]
                 if candidates:
-                    print(f"🔎 {operation.upper()} '{char_name}': no finder candidates - judging the whole map ({len(candidates)} keys)")
+                    print(f"{operation.upper()} '{char_name}': no finder candidates - judging the whole map ({len(candidates)} keys)")
                     resolved = await disambiguate_character_name(
                         char_name, candidates, character_map, batch_text, book_text, async_openai_client, model_name
                     )
                 else:
                     resolved = None
-                    print(f"⚠️  {operation.upper()} for '{char_name}' but the map has no real keys - creating a new entry instead")
+                    print(f" {operation.upper()} for '{char_name}' but the map has no real keys - creating a new entry instead")
             elif not candidates:
                 # INSERT with zero candidates: a new entry (the recoverable escape).
                 resolved = None
@@ -1273,7 +1273,7 @@ async def resolve_and_apply_characters(
                 )
 
         if resolved is None:
-            print(f"✨ INSERT: New character '{char_name}'")
+            print(f"INSERT: New character '{char_name}'")
             updates[char_name] = {
                 "name": char_name,
                 "age": age,
@@ -1290,9 +1290,9 @@ async def resolve_and_apply_characters(
         if operation == "merge" and _is_strict_token_superset(char_name, resolved):
             renames[resolved] = char_name
             entry_name = char_name
-            print(f"🔀 MERGE rename: '{resolved}' -> '{char_name}' (strict token superset)")
+            print(f"MERGE rename: '{resolved}' -> '{char_name}' (strict token superset)")
         elif resolved != char_name:
-            print(f"🔄 Resolving '{char_name}' -> '{resolved}' ({operation})")
+            print(f"Resolving '{char_name}' -> '{resolved}' ({operation})")
         updates[entry_name] = _merge_character_fields(char, character_map[resolved], entry_name, fingerprint)
 
     return updates, renames
@@ -1333,7 +1333,7 @@ async def extract_character_info_from_batch(
         for attempt in range(max_retries):
             try:
                 if attempt > 0:
-                    print(f"🔄 Character Extraction - Retry attempt {attempt + 1}/{max_retries}")
+                    print(f"Character Extraction - Retry attempt {attempt + 1}/{max_retries}")
                 
                 provider = OpenAIProvider(openai_client=async_openai_client)
                 model = LlamaCppCompatibleChatModel(model_name, provider=provider)
@@ -1348,17 +1348,17 @@ async def extract_character_info_from_batch(
                 result = await agent.run(user_prompt)
                 
                 token_usage = result.usage()
-                print(f"📊 Character Extraction - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
+                print(f"Character Extraction - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
                 
                 break
                 
             except Exception as e:
                 if is_context_overflow_error(e):
                     if attempt < max_retries - 1:
-                        print("⚠️  Context overflow detected (likely LLM repetition loop). Retrying...")
+                        print(" Context overflow detected (likely LLM repetition loop). Retrying...")
                         continue
                     else:
-                        print(f"❌ Context overflow persisted after {max_retries} retries. Giving up.")
+                        print(f"Context overflow persisted after {max_retries} retries. Giving up.")
                         raise
                 else:
                     raise
@@ -1471,7 +1471,7 @@ async def identify_speaker_for_dialogue_matching_only(
         for attempt in range(max_retries):
             try:
                 if attempt > 0:
-                    print(f"🔄 Speaker Matching - Retry attempt {attempt + 1}/{max_retries}")
+                    print(f"Speaker Matching - Retry attempt {attempt + 1}/{max_retries}")
                 
                 provider = OpenAIProvider(openai_client=async_openai_client)
                 model = LlamaCppCompatibleChatModel(model_name, provider=provider)
@@ -1485,17 +1485,17 @@ async def identify_speaker_for_dialogue_matching_only(
                 
                 result = await agent.run(user_prompt)
                 token_usage = result.usage()
-                print(f"📊 Speaker Matching - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
+                print(f"Speaker Matching - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
                 
                 break
                 
             except Exception as e:
                 if is_context_overflow_error(e):
                     if attempt < max_retries - 1:
-                        print("⚠️  Context overflow detected. Retrying...")
+                        print(" Context overflow detected. Retrying...")
                         continue
                     else:
-                        print(f"❌ Context overflow persisted after {max_retries} retries.")
+                        print(f"Context overflow persisted after {max_retries} retries.")
                         raise
                 else:
                     raise
@@ -1509,7 +1509,7 @@ async def identify_speaker_for_dialogue_matching_only(
         
         # Logging
         reasoning_log = f" | Reasoning: {match.reasoning[:100]}..." if _INCLUDE_REASONING_FIELDS else ""
-        print(f"🎯 Matched dialogue to: {speaker}{reasoning_log}")
+        print(f"Matched dialogue to: {speaker}{reasoning_log}")
         
         return speaker
     
@@ -1557,13 +1557,13 @@ async def llm_identify_characters_and_output_to_jsonl(
         - found_characters_set: Set of all character names found
         - character_map: Dict mapping character names to their demographic info
     """
-    print("\n🚀 Starting TWO-PASS character identification...")
+    print("\nStarting TWO-PASS character identification...")
     
     # Preprocess text into simple sequence of items
-    print("📝 Preprocessing text (splitting mixed lines)...")
+    print("Preprocessing text (splitting mixed lines)...")
     processed_items = preprocess_text_into_lines(text)
     total_items = len(processed_items)
-    print(f"✅ Preprocessed into {total_items} items")
+    print(f"Preprocessed into {total_items} items")
 
     # Fingerprint identifies this run (book text + model + config + prompts);
     # on a resume the stored one is reused (already verified against these inputs).
@@ -1571,7 +1571,7 @@ async def llm_identify_characters_and_output_to_jsonl(
 
     # ==================== PASS 1: Extract ALL characters ====================
     print(f"\n{'='*80}")
-    print("🔍 PASS 1: Extracting characters from ENTIRE text (narrator + dialogue)")
+    print("PASS 1: Extracting characters from ENTIRE text (narrator + dialogue)")
     print(f"{'='*80}")
 
     pass1_start = time.perf_counter()
@@ -1593,19 +1593,19 @@ async def llm_identify_characters_and_output_to_jsonl(
     # safe (a grounded name occurs in the book -> second pass is a no-op).
     ground_character_names(character_map, text, fingerprint)
 
-    print("\n✅ PASS 1 Complete!")
-    print(f"⏱️  PASS 1 (Character Extraction) took {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
-    print(f"📊 Extracted {len(character_map) - 1} characters (excluding narrator)")
+    print("\nPASS 1 Complete!")
+    print(f" PASS 1 (Character Extraction) took {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
+    print(f"Extracted {len(character_map) - 1} characters (excluding narrator)")
 
     # ==================== CONSOLIDATION: final scene-independent descriptions ====================
     # Rewrites each character's batch-accumulated description into a final
     # scene-independent identity, before the map ships and Pass 2 matches
     # dialogue against it. Resumable per character via the checkpoint.
     print(f"\n{'='*80}")
-    print("🧭 CONSOLIDATION: Rewriting character descriptions into final identities")
+    print("CONSOLIDATION: Rewriting character descriptions into final identities")
     print(f"{'='*80}")
     if checkpoint and checkpoint.get("consolidation_complete"):
-        print("✅ Consolidation already complete (checkpoint) - skipping")
+        print("Consolidation already complete (checkpoint) - skipping")
     else:
         consolidation_start = time.perf_counter()
         async for update in consolidate_character_descriptions(
@@ -1613,10 +1613,10 @@ async def llm_identify_characters_and_output_to_jsonl(
         ):
             yield update
         consolidation_elapsed = time.perf_counter() - consolidation_start
-        print(f"⏱️  Consolidation took {consolidation_elapsed:.2f}s ({consolidation_elapsed/60:.2f} min)")
+        print(f" Consolidation took {consolidation_elapsed:.2f}s ({consolidation_elapsed/60:.2f} min)")
 
     # Save character_gender_map (final consolidated descriptions) before Pass 2
-    print("💾 Saving character_gender_map.json...")
+    print("Saving character_gender_map.json...")
     character_gender_map_pass1 = {
         "legend": {
             "1": "completely masculine",
@@ -1633,11 +1633,11 @@ async def llm_identify_characters_and_output_to_jsonl(
         "scores": character_map
     }
     write_json_to_file(character_gender_map_pass1, "character_gender_map.json")
-    print("✅ Character map saved")
+    print("Character map saved")
     
     # ==================== PASS 2: Attribute speakers ====================
     print(f"\n{'='*80}")
-    print("🎯 PASS 2: Attributing speakers to dialogue")
+    print("PASS 2: Attributing speakers to dialogue")
     print(f"{'='*80}")
 
     # On a resume this is the jsonl prefix loaded from the prior run; Pass 2
@@ -1657,9 +1657,9 @@ async def llm_identify_characters_and_output_to_jsonl(
         line_map = update
     pass2_elapsed = time.perf_counter() - pass2_start
 
-    print("\n✅ PASS 2 Complete!")
-    print(f"⏱️  PASS 2 (Speaker Attribution) took {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
-    print(f"📝 Attributed {sum(1 for item in line_map if item['speaker'] != 'narrator')} dialogue lines")
+    print("\nPASS 2 Complete!")
+    print(f" PASS 2 (Speaker Attribution) took {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
+    print(f"Attributed {sum(1 for item in line_map if item['speaker'] != 'narrator')} dialogue lines")
     
     # Build found_characters set (exclude special characters)
     found_characters = set(character_map.keys())
@@ -1668,7 +1668,7 @@ async def llm_identify_characters_and_output_to_jsonl(
     
     # ==================== VALIDATION: Check for mismatches ====================
     print(f"\n{'='*80}")
-    print("🔍 VALIDATION: Checking for speaker mismatches...")
+    print("VALIDATION: Checking for speaker mismatches...")
     print(f"{'='*80}")
     
     # Extract all unique speakers from line_map
@@ -1679,7 +1679,7 @@ async def llm_identify_characters_and_output_to_jsonl(
     invalid_speakers = speakers_in_output - speakers_in_character_map
     
     if invalid_speakers:
-        print("❌ MISMATCH DETECTED!")
+        print("MISMATCH DETECTED!")
         print(f"   Speakers in output NOT in character map: {sorted(invalid_speakers)}")
         print(f"   Count: {len(invalid_speakers)}")
         
@@ -1692,24 +1692,24 @@ async def llm_identify_characters_and_output_to_jsonl(
             for line in sample_lines:
                 print(f"     • {line}")
     else:
-        print("✅ NO MISMATCHES FOUND!")
+        print("NO MISMATCHES FOUND!")
         print("   All speakers in output exist in character map.")
 
     # The jsonl is built incrementally by the Pass 2 writer (one append per
     # item, fsynced every CHAR_ID_CHECKPOINT_FLUSH_EVERY), so no bulk write
     # is needed here - the file already holds every line.
 
-    print("\n📊 Statistics:")
+    print("\nStatistics:")
     print(f"   - Speakers in character map: {len(speakers_in_character_map)}")
     print(f"   - Unique speakers in output: {len(speakers_in_output)}")
     print(f"   - Invalid speakers: {len(invalid_speakers)}")
     print(f"{'='*80}\n")
     
     print(f"\n{'='*80}")
-    print("✅ TWO-PASS PROCESSING COMPLETE!")
-    print(f"📊 Total characters: {len(found_characters)}")
-    print(f"📝 Total items processed: {len(line_map)}")
-    print("⏱️  Timing summary:")
+    print("TWO-PASS PROCESSING COMPLETE!")
+    print(f"Total characters: {len(found_characters)}")
+    print(f"Total items processed: {len(line_map)}")
+    print(" Timing summary:")
     print(f"   - PASS 1 (Character Extraction): {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
     print(f"   - PASS 2 (Speaker Attribution): {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
     print(f"   - Total: {pass1_elapsed + pass2_elapsed:.2f}s ({(pass1_elapsed + pass2_elapsed)/60:.2f} min)")

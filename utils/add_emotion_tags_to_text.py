@@ -57,11 +57,11 @@ def get_tokenizer():
             # Use cl100k_base encoding (used by GPT-4, GPT-3.5-turbo, etc.)
             # Provides good approximation for most modern LLMs
             _TOKENIZER = tiktoken.get_encoding("cl100k_base")
-            print("✅ Initialized tiktoken (cl100k_base) for token counting")
-            print("📊 Token Configuration:")
+            print("Initialized tiktoken (cl100k_base) for token counting")
+            print("Token Configuration:")
             print(f"   Max Input Tokens per Chunk: {MAX_INPUT_TOKENS} tokens")
         except Exception as e:
-            print(f"⚠️  Failed to initialize tokenizer: {e}")
+            print(f" Failed to initialize tokenizer: {e}")
     return _TOKENIZER
 
 def count_tokens(text: str) -> int:
@@ -569,7 +569,7 @@ async def enhance_text_with_emotions(text_segment, semaphore=None):
         # Log token usage
         output_tokens = count_tokens(cleaned_content)
         total_tokens = total_input_tokens + output_tokens
-        print(f"📊 Emotion Tags - Usage: {total_input_tokens} input ({system_tokens} system + {user_tokens} user), {output_tokens} output, {total_tokens} total")
+        print(f"Emotion Tags - Usage: {total_input_tokens} input ({system_tokens} system + {user_tokens} user), {output_tokens} output, {total_tokens} total")
 
         split_result = split_paragraphs_to_lines(cleaned_content, line_structure)
 
@@ -642,7 +642,7 @@ def create_chunks(text, max_tokens=None, chunk_size_lines=5):
     # Log chunking statistics
     if chunks:
         avg_tokens = sum(count_tokens(chunk) for chunk in chunks) / len(chunks)
-        print(f"📦 Created {len(chunks)} chunks | Avg tokens per chunk: {avg_tokens:.0f} | Max tokens: {max_tokens}")
+        print(f"Created {len(chunks)} chunks | Avg tokens per chunk: {avg_tokens:.0f} | Max tokens: {max_tokens}")
 
     return chunks
 

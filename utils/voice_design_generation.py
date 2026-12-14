@@ -391,7 +391,7 @@ async def generate_voice_designs(
                         book_fingerprint=book_fingerprint,
                     )
                 char_elapsed = time.perf_counter() - char_start
-                print(f"  ⏱️  Voice design for '{name}' took {char_elapsed:.2f}s")
+                print(f"   Voice design for '{name}' took {char_elapsed:.2f}s")
                 if instruction:
                     all_designs[name] = instruction
                     existing_voices.append((name, char_gender, instruction))
@@ -400,7 +400,7 @@ async def generate_voice_designs(
                     yield f"[{idx}/{total}] Warning: no design returned for '{name}'."
             except Exception as e:
                 char_elapsed = time.perf_counter() - char_start
-                print(f"  ⏱️  Voice design for '{name}' failed after {char_elapsed:.2f}s")
+                print(f"   Voice design for '{name}' failed after {char_elapsed:.2f}s")
                 traceback.print_exc()
                 yield f"[{idx}/{total}] Error generating design for '{name}': {str(e)}. Skipping."
 
@@ -436,7 +436,7 @@ async def generate_voice_designs(
         yield f"Chain for gender '{gender}' crashed unexpectedly (see traceback)."
 
     generation_elapsed = time.perf_counter() - generation_start
-    print(f"\n⏱️  Voice design generation took {generation_elapsed:.2f}s ({generation_elapsed/60:.2f} min) for {total} characters "
+    print(f"\n Voice design generation took {generation_elapsed:.2f}s ({generation_elapsed/60:.2f} min) for {total} characters "
           f"({generation_elapsed/total:.2f}s avg per character)")
 
     # Write designs back into the scores section of the full JSON

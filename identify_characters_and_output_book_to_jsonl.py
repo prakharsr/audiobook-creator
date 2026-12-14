@@ -119,20 +119,20 @@ async def main():
 
     # Start processing
     start_time = time.time()
-    print("\n🔍 Identifying characters and processing the book...")
+    print("\nIdentifying characters and processing the book...")
     async for update in identify_characters_and_output_book_to_jsonl(book_text):
         print(update)
     end_time = time.time()
 
     # Calculate execution time
     execution_time = end_time - start_time
-    print(f"\n⏱️ **Execution Time:** {execution_time:.6f} seconds")
+    print(f"\n**Execution Time:** {execution_time:.6f} seconds")
 
     # Completion message
-    print("\n✅ **Character identification complete!**")
-    print("🎧 Next, run the following script to generate the audiobook:")
-    print("   ➜ `python generate_audiobook.py`")
-    print("\n🚀 Happy audiobook creation!\n")
+    print("\n**Character identification complete!**")
+    print("Next, run the following script to generate the audiobook:")
+    print("   `python generate_audiobook.py`")
+    print("\nHappy audiobook creation!\n")
 
 if __name__ == "__main__":
     asyncio.run(main())
