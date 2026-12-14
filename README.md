@@ -203,7 +203,6 @@ Watch the demo video:
    Please follow the complete setup instructions from the [Orpheus TTS FastAPI repository](https://github.com/prakharsr/Orpheus-TTS-FastAPI) as it contains all the necessary configuration details, installation steps, and optimization guides.
 
    </details>
-<br/>
 
 - Create a .env file from .env_sample and configure it with the correct values. Make sure you follow the instructions mentioned at the top of .env_sample to avoid errors.
    ```bash
@@ -364,27 +363,29 @@ Choose the value of **TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE** based on your avail
 
 ## Roadmap
 
-Planned future enhancements:
+### Planned
 
--  ⏳ Add support for various languages in book text and output audio which are currently supported by Kokoro, Orpheus and Qwen3-TTS.
--  ✅ Add support for [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) with voice cloning, voice design, and per-character voice generation pipeline.
--  ✅ Switch Qwen3-TTS to vllm-omni online inference (`vllm serve --omni`) with batch concurrency support.
--  ✅ Remove Gliner NLP pipeline for character identification and build two step LLM based character identification pipeline for maximum accuracy.
--  ✅ Process text and add emotion tags to the text in Orpheus TTS to enhance character voice expression
--  ✅ Add support for [Orpheus](https://github.com/canopyai/Orpheus-TTS). Orpheus supports 
-emotion tags for a more immersive listening experience.
--  ✅ Support batch inference for TTS engines to speed up audiobook generation
--  ✅ Give choice to the user to select the voice in which they want the book to be read (male voice/ female voice)
--  ✅ Add support for running the app through docker.
--  ✅ Create UI using Gradio.
--  ✅ Try different voice combinations using `generate_audio_samples.py` and update the voice mappings to use better voices. 
--  ✅ Add support for the these output formats: AAC, M4A, MP3, WAV, OPUS, FLAC, PCM, M4B.
--  ✅ Add support for using calibre to extract the text and metadata for better formatting and wider compatibility.
--  ✅ Add artwork and chapters, and convert audiobooks to M4B format for better compatibility.
--  ✅ Give option to the user for selecting the audio generation format.
--  ✅ Add extended pause when chapters end once chapter recognition is in place.
--  ✅ Improve single-voice narration with a different dialogue voice from the narrator's voice.
--  ✅ Read out only the dialogue in a different voice instead of the entire line in that voice.
+- Add support for various languages in book text and output audio which are currently supported by Kokoro, Orpheus and Qwen3-TTS.
+
+### Completed
+
+- Add support for [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) with voice cloning, voice design, and per-character voice generation pipeline.
+- Switch Qwen3-TTS to vllm-omni online inference (`vllm serve --omni`) with batch concurrency support.
+- Remove Gliner NLP pipeline for character identification and build two step LLM based character identification pipeline for maximum accuracy.
+- Process text and add emotion tags to the text in Orpheus TTS to enhance character voice expression.
+- Add support for [Orpheus](https://github.com/canopyai/Orpheus-TTS). Orpheus supports emotion tags for a more immersive listening experience.
+- Support batch inference for TTS engines to speed up audiobook generation.
+- Give choice to the user to select the voice in which they want the book to be read (male voice/ female voice).
+- Add support for running the app through docker.
+- Create UI using Gradio.
+- Try different voice combinations using `generate_audio_samples.py` and update the voice mappings to use better voices.
+- Add support for these output formats: AAC, M4A, MP3, WAV, OPUS, FLAC, PCM, M4B.
+- Add support for using calibre to extract the text and metadata for better formatting and wider compatibility.
+- Add artwork and chapters, and convert audiobooks to M4B format for better compatibility.
+- Give option to the user for selecting the audio generation format.
+- Add extended pause when chapters end once chapter recognition is in place.
+- Improve single-voice narration with a different dialogue voice from the narrator's voice.
+- Read out only the dialogue in a different voice instead of the entire line in that voice.
 
 ## Support
 
@@ -405,4 +406,4 @@ If you find this project useful and would like to support my work, consider dona
 
 ---
 
-Enjoy creating audiobooks with this project! If you find it helpful, consider giving it a ⭐ on GitHub.
+Enjoy creating audiobooks with this project! If you find it helpful, consider giving the repository a star on GitHub.
