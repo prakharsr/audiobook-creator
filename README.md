@@ -2,13 +2,13 @@
 
 ## Overview
 
-Audiobook Creator is an open-source project that converts books in various text formats (EPUB, PDF, TXT, etc.) into fully voiced audiobooks with per-character voice attribution. It uses LLMs for character identification, emotion tagging, and voice design, and supports three TTS engines: [Kokoro TTS](https://huggingface.co/hexgrad/Kokoro-82M), [Orpheus-TTS](https://github.com/canopyai/Orpheus-TTS), and [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (with voice cloning and voice design). Async parallel processing is used throughout for faster generation. The project is licensed under the GNU General Public License v3.0 (GPL-3.0).
+Audiobook Creator is an open-source project that converts books in various text formats (EPUB, PDF, TXT, etc.) into fully voiced audiobooks with per-character voice attribution. It uses LLMs for character identification, emotion tagging, and voice design, and supports three TTS engines: [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (recommended - the most accurate and highest-quality engine, with voice cloning and voice design), [Kokoro TTS](https://huggingface.co/hexgrad/Kokoro-82M), and [Orpheus-TTS](https://github.com/canopyai/Orpheus-TTS). Async parallel processing is used throughout for faster generation. The project is licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+Sample multi voice audio for a short story generated using *Qwen3 TTS* (recommended - most accurate, best quality) : https://audio.com/prakhar-sharma/audio/sample-qwen3-tts-multi-voice-audiobook
 
 Sample multi voice audio for a short story generated using *Orpheus TTS* (with added emotions and better sounding audio) : https://audio.com/prakhar-sharma/audio/sample-orpheus-multi-voice-audiobook-orpheus
 
 Sample multi voice audio for a short story generated using *Kokoro TTS* : https://audio.com/prakhar-sharma/audio/generated-sample-multi-voice-audiobook-kokoro
-
-Sample multi voice audio for a short story generated using *Qwen3 TTS* : https://audio.com/prakhar-sharma/audio/sample-qwen3-tts-multi-voice-audiobook
 
 Watch the demo video:
 
@@ -46,7 +46,7 @@ Watch the demo video:
 
 6. **Audiobook Generation (`generate_audiobook.py`)**:
    - Converts the cleaned text (`converted_book.txt`) or speaker-attributed text (`speaker_attributed_book.jsonl`) into an audiobook using advanced TTS models.
-   - **Multi-Engine Support**: Compatible with Kokoro TTS ([Hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)), Orpheus TTS ([Orpheus-TTS](https://github.com/canopyai/Orpheus-TTS)), and Qwen3-TTS ([Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)) with engine-specific voice mapping. Qwen3-TTS runs via the vllm-omni HTTP server using the new `vllm serve ... --omni` API.
+   - **Multi-Engine Support**: Compatible with Qwen3-TTS ([Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)), Kokoro TTS ([Hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)), and Orpheus TTS ([Orpheus-TTS](https://github.com/canopyai/Orpheus-TTS)) with engine-specific voice mapping. Qwen3-TTS runs via the vllm-omni HTTP server using the new `vllm serve ... --omni` API.
    - Offers two narration modes:
      - **Single-Voice**: Uses a single voice for narration and another voice for dialogues for the entire book.
      - **Multi-Voice**: Assigns different voices to characters based on their gender scores (Kokoro/Orpheus) or by cloning their reference clips / applying their voice design instructions (Qwen3-TTS).
@@ -56,7 +56,7 @@ Watch the demo video:
 
 ## Key Features
 
-- **Advanced TTS Engine Support**: Seamlessly switch between Kokoro, Orpheus, and Qwen3-TTS engines via environment configuration. Qwen3-TTS supports both VoiceDesign (natural language voice descriptions) and voice cloning (Base model with reference audio clips).
+- **Advanced TTS Engine Support**: Seamlessly switch between Qwen3-TTS, Kokoro, and Orpheus engines via environment configuration. Qwen3-TTS supports both VoiceDesign (natural language voice descriptions) and voice cloning (Base model with reference audio clips).
 - **Async Parallel Processing**: Optimized for concurrent request handling with significant performance improvements and faster audiobook generation.
 - **Gradio UI App**: Create audiobooks easily with an easy to use, intuitive UI made with Gradio.
 - **M4B Audiobook Creation**: Creates compatible audiobooks with covers, metadata, chapter timestamps etc. in M4B format.
@@ -80,13 +80,13 @@ Watch the demo video:
 - `sample_book_and_audio/converted_book.txt`: The cleaned output after text processing.
 - `sample_book_and_audio/speaker_attributed_book.jsonl`: The generated speaker-attributed JSONL file.
 - `sample_book_and_audio/character_gender_map.json`: The generated character metadata.
+- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story, generated using Qwen3-TTS.
+- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.mp3`: The generated sample multi-voice MP3 audio file from the story, generated using Qwen3-TTS.
 - `sample_book_and_audio/sample_orpheus_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story and with added emotion tags, generated using Orpheus TTS.
 - `sample_book_and_audio/sample_orpheus_multi_voice_audiobook.mp3`: The generated sample multi-voice MP3 audio file from the story, with added emotion tags, generated using Orpheus TTS.
 - `sample_book_and_audio/sample_kokoro_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story, generated using Kokoro TTS.
 - `sample_book_and_audio/sample_kokoro_multi_voice_audio.mp3`: The generated sample multi-voice MP3 audio file from the story, generated using Kokoro TTS.
 - `sample_book_and_audio/sample_kokoro_single_voice_audio.mp3`: The generated sample single-voice MP3 audio file from the story, generated using Kokoro TTS.
-- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story, generated using Qwen3-TTS.
-- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.mp3`: The generated sample multi-voice MP3 audio file from the story, generated using Qwen3-TTS.
 </details>
 
 ## Get Started
@@ -95,63 +95,9 @@ Watch the demo video:
 - Install [Docker](https://www.docker.com/products/docker-desktop/)
 - Make sure host networking is enabled in your docker setup : https://docs.docker.com/engine/network/drivers/host/. Host networking is currently supported in Linux and in docker desktop. To use with [docker desktop, follow these steps](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
 - Set up your LLM and expose an OpenAI-compatible endpoint (e.g., the recommended `Qwen4-35B-A3B` served by Strata, Basalt or llama.cpp — [LLM Model Recommendations](#llm-model-recommendations) routes by GPU). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
-- **Set up TTS Engine**: Choose between Kokoro, Orpheus, or Qwen3-TTS models:
+- **Set up TTS Engine**: Choose between Qwen3-TTS, Kokoro, or Orpheus models:
 
-   ### Option 1: Kokoro TTS (Recommended for most users)
-
-   <details>
-   <summary>
-   Expand to view
-   </summary>
-
-   Set up the Kokoro TTS model via [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI). To get started, run the docker image using the following command:
-
-   For CUDA based GPU inference (Apple Silicon GPUs currently not supported, use CPU based inference instead). `--workers` bounds the Kokoro server; `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` bounds how many requests this app sends at it — a client-side semaphore, default 1 in `utils/llm_settings.py:148`, taken at `generate_audiobook.py:450` and `generate_audiobook.py:778` — so raise the two together or the extra workers sit idle. Size that value with [this guide](#parallel-batch-inferencing-of-audio-for-faster-audio-generation) and `export` it before the `docker run` below, which substitutes it as `${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}`.
-
-   ```bash
-  docker run \
-    --name kokoro_service \
-    --restart always \
-    --network host \
-    --gpus all \
-    ghcr.io/remsky/kokoro-fastapi-gpu:v0.2.1 \
-    uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
-    --workers ${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}
-   ```
-
-   For CPU based inference. In this case you can keep number of workers as 1 as only mostly GPU based inferencing benefits from parallel workers and batch requests.
-
-   ```bash
-  docker run \
-    --name kokoro_service \
-    --restart always \
-    --network host \
-    ghcr.io/remsky/kokoro-fastapi-cpu:v0.2.1 \
-    uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
-    --workers 1
-   ```
-
-   The tag is a deliberate pin, not the newest image: the registry still serves `v0.2.1` for both images, and both repositories now go up to `v0.10.0` (read from `ghcr.io` on 2026-11-27; an earlier reading of the same repository gave `v0.9.2` for the GPU image, which was a truncated registry read and not a newer release). Nothing in this repository reads or pins the Kokoro server's version, so those newer tags are untested with this app.
-
-   </details>
-
-   ### Option 2: Orpheus TTS (High-Quality and More Expressive Audio and Support for Emotion Tags)
-
-   <details>
-   <summary>
-   Expand to view
-   </summary>
-
-   Experience premium audio quality with the Orpheus TTS FastAPI server featuring vLLM backend and bfloat16/ float16/ float32 precision. Set up Orpheus TTS using my dedicated [Orpheus TTS FastAPI](https://github.com/prakharsr/Orpheus-TTS-FastAPI) repository.
-
-   **IMPORTANT:** Choose only highest possible precision (bf16/ fp16/ fp32) and this vLLM based FastAPI server as I noticed that using quantized versions of Orpheus or even using float16 GGUF with llama.cpp gave me audio quality issues and artifacts (repeated lines in audio/ extended audio with no spoken text but weird noises/ audio hallucinations/ infinite audio looping/ some other issues). The linked repository for FastAPI server also has some additional improvements to fix such issues by detecting decoding errors, infinite audio loops and having a retry mechanism which tries to fix these audio issues automatically. 
-
-   **Setup Instructions:**
-   Please follow the complete setup instructions from the [Orpheus TTS FastAPI repository](https://github.com/prakharsr/Orpheus-TTS-FastAPI) as it contains all the necessary configuration details, installation steps, and optimization guides.
-
-   </details>
-
-   ### Option 3: Qwen3-TTS (Voice Cloning & Voice Design)
+   ### Option 1: Qwen3-TTS (Recommended - Most Accurate & Highest Quality; Voice Cloning & Voice Design)
 
    <details>
    <summary>
@@ -203,6 +149,60 @@ Watch the demo video:
    - `QWEN3_TTS_DEVICE` — CUDA device index (single-GPU profiles only).
 
    </details>
+
+   ### Option 2: Kokoro TTS (Easiest to Set Up)
+
+   <details>
+   <summary>
+   Expand to view
+   </summary>
+
+   Set up the Kokoro TTS model via [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI). To get started, run the docker image using the following command:
+
+   For CUDA based GPU inference (Apple Silicon GPUs currently not supported, use CPU based inference instead). `--workers` bounds the Kokoro server; `TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE` bounds how many requests this app sends at it — a client-side semaphore, default 1 in `utils/llm_settings.py:148`, taken at `generate_audiobook.py:450` and `generate_audiobook.py:778` — so raise the two together or the extra workers sit idle. Size that value with [this guide](#parallel-batch-inferencing-of-audio-for-faster-audio-generation) and `export` it before the `docker run` below, which substitutes it as `${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}`.
+
+   ```bash
+  docker run \
+    --name kokoro_service \
+    --restart always \
+    --network host \
+    --gpus all \
+    ghcr.io/remsky/kokoro-fastapi-gpu:v0.2.1 \
+    uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
+    --workers ${TTS_MAX_PARALLEL_REQUESTS_BATCH_SIZE}
+   ```
+
+   For CPU based inference. In this case you can keep number of workers as 1 as only mostly GPU based inferencing benefits from parallel workers and batch requests.
+
+   ```bash
+  docker run \
+    --name kokoro_service \
+    --restart always \
+    --network host \
+    ghcr.io/remsky/kokoro-fastapi-cpu:v0.2.1 \
+    uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level debug \
+    --workers 1
+   ```
+
+   The tag is a deliberate pin, not the newest image: the registry still serves `v0.2.1` for both images, and both repositories now go up to `v0.10.0` (read from `ghcr.io` on 2026-11-27; an earlier reading of the same repository gave `v0.9.2` for the GPU image, which was a truncated registry read and not a newer release). Nothing in this repository reads or pins the Kokoro server's version, so those newer tags are untested with this app.
+
+   </details>
+
+   ### Option 3: Orpheus TTS (High-Quality and More Expressive Audio and Support for Emotion Tags)
+
+   <details>
+   <summary>
+   Expand to view
+   </summary>
+
+   Experience premium audio quality with the Orpheus TTS FastAPI server featuring vLLM backend and bfloat16/ float16/ float32 precision. Set up Orpheus TTS using my dedicated [Orpheus TTS FastAPI](https://github.com/prakharsr/Orpheus-TTS-FastAPI) repository.
+
+   **IMPORTANT:** Choose only highest possible precision (bf16/ fp16/ fp32) and this vLLM based FastAPI server as I noticed that using quantized versions of Orpheus or even using float16 GGUF with llama.cpp gave me audio quality issues and artifacts (repeated lines in audio/ extended audio with no spoken text but weird noises/ audio hallucinations/ infinite audio looping/ some other issues). The linked repository for FastAPI server also has some additional improvements to fix such issues by detecting decoding errors, infinite audio loops and having a retry mechanism which tries to fix these audio issues automatically. 
+
+   **Setup Instructions:**
+   Please follow the complete setup instructions from the [Orpheus TTS FastAPI repository](https://github.com/prakharsr/Orpheus-TTS-FastAPI) as it contains all the necessary configuration details, installation steps, and optimization guides.
+
+   </details>
 <br/>
 
 - Create a .env file from .env_sample and configure it with the correct values. Make sure you follow the instructions mentioned at the top of .env_sample to avoid errors.
@@ -242,7 +242,7 @@ Watch the demo video:
       cd audiobook-creator
       ```
    - Make sure your .env is configured correctly and your LLM is running
-   - For Kokoro TTS, please refer to the instructions mentioned before in Option 1
+   - For Kokoro TTS, please refer to the instructions mentioned before in Option 2
    - For Orpheus TTS, please refer to the [Orpheus TTS FastAPI repository](https://github.com/prakharsr/Orpheus-TTS-FastAPI) for setup instructions as it provides the optimal implementation.
    - Copy the .env file into the audiobook-creator folder
    - Run using
