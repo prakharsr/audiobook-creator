@@ -23,7 +23,7 @@ Watch the demo video:
    - Outputs the cleaned text to `converted_book.txt`.
 
 2. **Character Identification and Metadata Generation (`identify_characters_and_output_book_to_jsonl.py`)**:
-   - Step 1: Identifies unique characters and their age, gender, personality traits, speaking style, and a sample dialogue line in the text using an LLM via an OpenAI-compatible API.
+   - Step 1: Identifies unique characters and their age, gender, personality traits, and speaking style using an LLM via an OpenAI-compatible API.
    - Step 2: Attributes the speakers identified in each line of text using the characters identified in step 1 using an LLM via an OpenAI-compatible API.
    - Outputs two files:
      - `speaker_attributed_book.jsonl`: Each line of text annotated with the identified speaker.
@@ -40,7 +40,7 @@ Watch the demo video:
    - Writes a `voice_design_instruction` field into `character_gender_map.json` for each character.
 
 5. **Reference Clip Generation (`generate_reference_clips.py`)** *(optional, Qwen3-TTS voice cloning)*:
-   - Uses the Qwen3-TTS VoiceDesign model to synthesize a short reference audio clip per character from their voice design instruction and a sample dialogue line.
+   - Uses the Qwen3-TTS VoiceDesign model to synthesize a short reference audio clip per character from their voice design instruction (the clip speaks a fixed reference text, not the character's own dialogue).
    - Calls the VoiceDesign HTTP server (started via `./scripts/serve_qwen3_tts.sh voicedesign`) to synthesize clips.
    - Writes WAV files to `reference_clips/` plus a `reference_clips/mapping.json` linking each character to their clip path and transcript. When this step has run, audiobook generation automatically switches from VoiceDesign to the Qwen3-TTS Base model and clones each character's voice.
 
