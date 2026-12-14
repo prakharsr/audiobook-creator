@@ -6,7 +6,7 @@ Audiobook Creator is an open-source project that converts books in various text 
 
 Sample multi voice audio for a short story generated using *Qwen3 TTS* (recommended - most accurate, best quality) : https://audio.com/prakhar-sharma/audio/sample-qwen3-tts-multi-voice-audiobook
 
-Sample multi voice audio for a short story generated using *Orpheus TTS* (with added emotions and better sounding audio) : https://audio.com/prakhar-sharma/audio/sample-orpheus-multi-voice-audiobook-orpheus
+Sample multi voice audio for a short story generated using *Orpheus TTS* (with added emotion tags for more expressive narration) : https://audio.com/prakhar-sharma/audio/sample-orpheus-multi-voice-audiobook-orpheus
 
 Sample multi voice audio for a short story generated using *Kokoro TTS* : https://audio.com/prakhar-sharma/audio/generated-sample-multi-voice-audiobook-kokoro
 
@@ -188,14 +188,14 @@ Watch the demo video:
 
    </details>
 
-   ### Option 3: Orpheus TTS (High-Quality and More Expressive Audio and Support for Emotion Tags)
+   ### Option 3: Orpheus TTS (Expressive Audio with Emotion Tag Support)
 
    <details>
    <summary>
    Expand to view
    </summary>
 
-   Experience premium audio quality with the Orpheus TTS FastAPI server featuring vLLM backend and bfloat16/ float16/ float32 precision. Set up Orpheus TTS using my dedicated [Orpheus TTS FastAPI](https://github.com/prakharsr/Orpheus-TTS-FastAPI) repository.
+   Experience emotion-tagged, expressive narration with the Orpheus TTS FastAPI server featuring vLLM backend and bfloat16/ float16/ float32 precision. Set up Orpheus TTS using my dedicated [Orpheus TTS FastAPI](https://github.com/prakharsr/Orpheus-TTS-FastAPI) repository.
 
    **IMPORTANT:** Choose only highest possible precision (bf16/ fp16/ fp32) and this vLLM based FastAPI server as I noticed that using quantized versions of Orpheus or even using float16 GGUF with llama.cpp gave me audio quality issues and artifacts (repeated lines in audio/ extended audio with no spoken text but weird noises/ audio hallucinations/ infinite audio looping/ some other issues). The linked repository for FastAPI server also has some additional improvements to fix such issues by detecting decoding errors, infinite audio loops and having a retry mechanism which tries to fix these audio issues automatically. 
 
