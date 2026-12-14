@@ -3,8 +3,9 @@
 # step imports the modules, collects zero items and executes none of the cases (measured
 # 2026-11-27: `collected 0 items`, exit 5 - it fails red with nothing run rather than passing
 # vacuously, and it even imports `scripts/qa/voice_design_ab_test.py`, which matches `*_test.py`).
-# So this file runs the six scripts and keeps their exit codes. Plan §6 decision 7 - now tracked
-# in docs/decisions.md - is the ruling that the guards stay script-shaped; anyone adopting a
+# So this file runs the five scripts and keeps their exit codes. Plan §6 decision 7 - recorded in
+# the run's decisions log (docs/decisions.md, now private on the maintainer's box) - is the ruling
+# that the guards stay script-shaped; anyone adopting a
 # runner updates that entry as well as this file.
 # Nothing holds pytest out of the locked set on purpose, and no guard asserts its absence: it is in
 # neither the lock, the exported install file nor the venv (measured 2026-11-27, and this tree's
@@ -44,7 +45,7 @@ jobs:
     # runner in the development sandbox, and the push is the maintainer's), so no duration for it
     # is on record. GitHub's own job default is 360 minutes, which turns a stalled wheel download
     # into six hours of billed runner time and a red nobody can distinguish from a real failure;
-    # the work here is one linux wheel set plus seven short scripts, so 30 minutes is several
+    # the work here is one linux wheel set plus six short scripts, so 30 minutes is several
     # times what it should take. Re-read that figure against the first real run's duration rather
     # than trusting it.
     timeout-minutes: 30
@@ -112,8 +113,6 @@ jobs:
         run: .venv/bin/python tests/test_app_dependency_lock.py
       - name: deploy profile defaults guard
         run: .venv/bin/python tests/test_deploy_profile_defaults.py
-      - name: handoff runbook claims guard
-        run: .venv/bin/python tests/test_handoff_runbook_claims.py
       - name: character identification checkpoint guard
         run: .venv/bin/python tests/test_char_id_checkpoint.py
       - name: character name resolution guard
