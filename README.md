@@ -219,7 +219,7 @@ Watch the demo video:
 
    **Quickest Start (docker run)**
 
-   - Make sure your .env is configured correctly and your LLM and TTS engine (Kokoro/Orpheus/Qwen3-TTS) are running. In the same folder where .env is present, run:
+   - Make sure your .env is configured correctly and your LLM and TTS engine (Kokoro/Orpheus/Qwen3-TTS) are running. Do not put quotes around values in `.env`: Docker passes them verbatim, so `KEY="value"` sends the quote characters to your server — the venv path hides this, because python-dotenv strips quotes (`.env_sample`'s header states the same rule). In the same folder where .env is present, run:
 
       ```bash
       docker run \
@@ -241,7 +241,7 @@ Watch the demo video:
 
       cd audiobook-creator
       ```
-   - Make sure your .env is configured correctly and your LLM is running
+   - Make sure your .env is configured correctly (values unquoted — Docker passes them verbatim, the same rule as the docker run step above) and your LLM is running
    - For Kokoro TTS, please refer to the instructions mentioned before in Option 2
    - For Orpheus TTS, please refer to the [Orpheus TTS FastAPI repository](https://github.com/prakharsr/Orpheus-TTS-FastAPI) for setup instructions as it provides the optimal implementation.
    - Copy the .env file into the audiobook-creator folder
