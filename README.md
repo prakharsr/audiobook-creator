@@ -85,6 +85,8 @@ Watch the demo video:
 - `sample_book_and_audio/sample_kokoro_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story, generated using Kokoro TTS.
 - `sample_book_and_audio/sample_kokoro_multi_voice_audio.mp3`: The generated sample multi-voice MP3 audio file from the story, generated using Kokoro TTS.
 - `sample_book_and_audio/sample_kokoro_single_voice_audio.mp3`: The generated sample single-voice MP3 audio file from the story, generated using Kokoro TTS.
+- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.m4b`: The generated sample multi-voice audiobook in M4B format with cover and chapters from the story, generated using Qwen3-TTS.
+- `sample_book_and_audio/sample_qwen3_tts_multi_voice_audiobook.mp3`: The generated sample multi-voice MP3 audio file from the story, generated using Qwen3-TTS.
 </details>
 
 ## Get Started
