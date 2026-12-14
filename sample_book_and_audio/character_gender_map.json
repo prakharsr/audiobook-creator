@@ -30,36 +30,81 @@
             "name": "mia",
             "age": "adult",
             "gender": "female",
-            "gender_score": 8,
-            "description": "The brave and curious leader of the group, who finds the treasure map in her attic and takes charge of the adventure. She is courageous and decisive."
+            "gender_score": 10,
+            "description": "The brave and curious leader of the five friends who live in the small village of Willowbrook. Steadfast and protective, she is the one who keeps the group moving. She is also the first to step forward when danger seems near.",
+            "age_description": "around 25 to 30 years old",
+            "personality_traits": [
+                "brave",
+                "curious",
+                "decisive",
+                "leadership-oriented"
+            ],
+            "speaking_style": "bright, confident and encouraging, often leading the group with exclamations",
+            "voice_design_instruction": "A female voice, around 28 years old, bright and decisive, with a medium-high pitch for a woman and a brisk, forward-driving pace. Medium-weight forward-placed voice with crisp, clean vocal texture and pressed, tightly controlled breathiness, plus sharp clipped consonants and upward leaping exclamations. Courageous, encouraging and steadily confident, with a crisp British English accent."
         },
         "sam": {
             "name": "sam",
             "age": "adult",
             "gender": "male",
             "gender_score": 4,
-            "description": "The clever inventor of the group, known for his intelligence and use of tools like glasses and a flashlight. He is analytical and detail-oriented."
+            "description": "The clever inventor of a group of five friends from Willowbrook village. A man who wears glasses he adjusts when peering closely at things. Practical, analytical and level-headed, he studies clues and symbols carefully, reads what he finds, and reasons through details in a measured, explanatory way, with a lasting appetite for mysteries to solve.",
+            "age_description": "around 25 to 30 years old",
+            "personality_traits": [
+                "clever",
+                "analytical",
+                "inquisitive",
+                "level-headed"
+            ],
+            "speaking_style": "measured and explanatory, pointing out clues and reasoning through details",
+            "voice_design_instruction": "A male voice, around 27 years old, with a clear medium pitch and a measured, unhurried pace. Light-to-medium weight, forward-placed resonance with smooth texture, clean and clear breathiness, and precise explanatory inflection that rises when a clue is spotted. Analytical, curious and level-headed \u2014 articulate, focused American English with a bright spark of invention."
         },
         "ellie": {
             "name": "ellie",
             "age": "adult",
             "gender": "female",
-            "gender_score": 9,
-            "description": "The animal lover of the group, who shows affection for rabbits and is emotionally expressive. She values kindness and connection with nature."
+            "gender_score": 10,
+            "description": "One of five friends from Willowbrook village, an animal lover who is quick to delight at the creatures she meets along the way. Enthusiastic and dreamy about treasure, she loses herself imagining gold and hidden caves. Warm and sentimental, she decides the old book of village history is better than treasure because it is a gift from the past.",
+            "age_description": "around 25 to 30 years old",
+            "personality_traits": [
+                "gentle",
+                "enthusiastic",
+                "animal-loving",
+                "sentimental"
+            ],
+            "speaking_style": "soft and excited, given to wide-eyed questions and whispered asides",
+            "voice_design_instruction": "A female voice, around 27 years old, gentle and warm, with a light, medium-high pitch for a woman and a quick, softly animated pace. Light-weight head voice with silky smooth texture, gently breathy, and upward lilting inflection on wide-eyed questions, dropping to hushed whispered asides. Enthusiastic, sentimental, and delightfully curious, with a soft British English accent."
         },
         "jack": {
             "name": "jack",
             "age": "adult",
             "gender": "male",
-            "gender_score": 1,
-            "description": "The strong and loyal friend of the group, who offers protection and reassurance. He is physically capable and dependable."
+            "gender_score": 4,
+            "description": "The strong and loyal friend among the five adventurers of Willowbrook village, playful and given to flexing his arms. Quick to hear trouble, he is the most dependable of the group in a crisis, and he vows to protect his friends from any danger, reassuring Ellie that he has her back.",
+            "age_description": "around 25 to 30 years old",
+            "personality_traits": [
+                "loyal",
+                "protective",
+                "bold",
+                "playful"
+            ],
+            "speaking_style": "gruff-cheerful and reassuring, short declarations of protection",
+            "voice_design_instruction": "A male voice, around 28 years old, with a firm medium-low baritone and a brisk, forward-leaning pace. Thick, heavy chest voice with lightly rough, sun-worn texture, clear pressed breathiness, and punchy clipped declarations. Loud, projecting, and good-humoured \u2014 gruff-cheerful loyalty with a protective, reassuring warmth in an unadorned village accent."
         },
         "luna": {
             "name": "luna",
             "age": "adult",
             "gender": "female",
             "gender_score": 10,
-            "description": "The dreamy artist of the group, who expresses herself through sketching and storytelling. She is imaginative and reflective."
+            "description": "One of five friends from Willowbrook village, she is the group's dreamy artist and mapmaker. She carries a notebook and sketchbook wherever she goes and fills them with what she draws. Observant and imaginative, she spots the small details others overlook, such as the hidden opening behind the vines, and treasures old things as pieces of history. Soft-spoken and wondering, she greets every new experience as the best adventure ever and looks forward to more stories to tell.",
+            "age_description": "around 25 to 30 years old",
+            "personality_traits": [
+                "dreamy",
+                "observant",
+                "imaginative",
+                "artistic"
+            ],
+            "speaking_style": "soft, wistful and wondering, filled with appreciative exclamations",
+            "voice_design_instruction": "A female voice, around 27 years old, soft and dreamy, with a medium-low pitch for a woman and a slow, unhurried, wandering pace. Medium-weight chest voice with velvety texture and clear breathiness, non-nasal, with varied intonation that lifts into wondering, appreciative exclamations. Imaginative, wistful and quietly delighted by small details, with a gentle British English accent."
         }
     }
 }
