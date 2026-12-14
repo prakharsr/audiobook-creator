@@ -185,16 +185,12 @@ Watch the demo video:
 
    **Run one server at a time.** The pipeline is designed so only one model occupies the GPU at any moment — the text LLM is unloaded before the VoiceDesign server starts, and the VoiceDesign server is stopped before the Base server starts (the app's Step 3.5 / 3.6 / 4 instructions walk you through this). Because each server owns the whole GPU while it runs, the default profile pushes GPU utilization and concurrency higher than the conservative upstream defaults.
 
-   **Deploy profiles** — six profiles ship in [`tts_configs/`](tts_configs/), one per machine shape. `QWEN3_TTS_DEPLOY_PROFILE` selects one by path; with that variable unset the wrapper takes `tts_configs/qwen3_tts_dual_gpu.yaml` (its `DEFAULT_PROFILE`), which assumes **two** GPUs — select `single_gpu` on purpose if you have one:
+   **Deploy profiles** — two profiles ship in [`tts_configs/`](tts_configs/), one per machine shape. `QWEN3_TTS_DEPLOY_PROFILE` selects one by path; with that variable unset the wrapper takes `tts_configs/qwen3_tts_dual_gpu.yaml` (its `DEFAULT_PROFILE`), which assumes **two** GPUs — select `single_gpu` on purpose if you have one:
 
    | Profile | When to use | As shipped (stage 0 / stage 1) |
    |---|---|---|
    | `tts_configs/qwen3_tts_dual_gpu.yaml` *(the wrapper's default)* | Two GPUs: Talker on GPU 0, Code2Wav on GPU 1, high concurrency. | `devices` 0 / 1, `max_num_seqs` 64 / 10, `gpu_memory_utilization` 0.3 / 0.3 |
    | `tts_configs/qwen3_tts_single_gpu.yaml` | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6 / 10, `gpu_memory_utilization` 0.4 / 0.45 |
-   | `tts_configs/qwen3_tts_stock.yaml` | Conservative fallback; its header records a 1× H100 verification, and both stages sit on one device. | `devices` 0 / 0, `max_num_seqs` 64 / 64, `gpu_memory_utilization` 0.3 / 0.3 |
-   | `tts_configs/qwen3_tts_dual_gpu_nostream.yaml` | Probe-only: it differs from `dual_gpu` in one key, `codec_streaming`, and the recorded audit (`docs/prerelease_productionize_implementation_handoff.md`, read at 0.34.0) is that no code reads that key out of deploy config — so it isolates nothing. | as `dual_gpu` |
-   | `tts_configs/qwen3_tts_dual_gpu_piecewise.yaml` | Probe-only: stage 0 with `cudagraph_mode: PIECEWISE`, kept for the per-request-seed question. Slower stage-0 decode; not for a production clip run. | as `dual_gpu`, stage 0 PIECEWISE |
-   | `tts_configs/qwen3_tts_dual_gpu_piecewise_nogpg.yaml` | Probe-only: the above with `code_predictor_prefix_graphs: false`, the single-variable cross-request test. | as `dual_gpu_piecewise` |
 
    The numbers in the last column are the values in those files today — every one of them is overridable from `.env` (below), which is the intended way to fit them to your card.
 
