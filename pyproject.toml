@@ -13,13 +13,13 @@
 # OTel exporters at runtime); WP-C's job was reproducibility, not a trim.
 # The three dev/type-tool pins moved to [project.optional-dependencies].dev below.
 name = "audiobook-creator"
-# Matches the release this tree is cutting: tag `v2.1`, an entirely new version number chosen
-# by the maintainer on 2026-12-07 ("since it'll be a new release so an entirely new version
-# number"); v2.0 and the earlier v1.0-v1.5 are already tagged and pushed. Cutting the next tag
-# means bumping this field and the `ghcr.io/prakharsr/audiobook_creator:v2.1` rows in README
+# Matches the release this tree is cutting: tag `v3.0`. The maintainer chose `v2.1` on 2026-12-07
+# ("since it'll be a new release so an entirely new version number") and reversed to `v3.0` on
+# 2026-12-15; v2.0 and the earlier v1.0-v1.5 are already tagged and pushed. Cutting the next tag
+# means bumping this field and the `ghcr.io/prakharsr/audiobook_creator:v3.0` rows in README
 # together - the image tag is a hosted artifact only the maintainer can push, and nothing here
 # compares the two.
-version = "2.1.0"
+version = "3.0.0"
 # The metadata below is declared for the repository and for a future build, not for the shipped
 # environment: [tool.uv] sets `package = false`, so nothing builds a distribution today and no
 # field here reaches the Docker image. Each one was read from what the repository ships rather

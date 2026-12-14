@@ -215,7 +215,7 @@ Watch the demo video:
 
    | Image | Supports | Use when |
    |---|---|---|
-   | `ghcr.io/prakharsr/audiobook_creator:v2.1` (universal, multi-arch) | Kokoro, Orpheus, Qwen3-TTS | You call TTS servers (Kokoro-FastAPI, Orpheus-TTS-FastAPI, or a vllm-omni HTTP server) over the network. No GPU needed inside this container. |
+   | `ghcr.io/prakharsr/audiobook_creator:v3.0` (universal, multi-arch) | Kokoro, Orpheus, Qwen3-TTS | You call TTS servers (Kokoro-FastAPI, Orpheus-TTS-FastAPI, or a vllm-omni HTTP server) over the network. No GPU needed inside this container. |
 
    **Quickest Start (docker run)**
 
@@ -227,7 +227,7 @@ Watch the demo video:
          --restart always \
          --network host \
          --env-file .env \
-         ghcr.io/prakharsr/audiobook_creator:v2.1
+         ghcr.io/prakharsr/audiobook_creator:v3.0
       ```
 
    - Navigate to http://localhost:7860 for the Gradio UI.
