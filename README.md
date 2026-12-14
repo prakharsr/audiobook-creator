@@ -295,7 +295,7 @@ Watch the demo video:
 
 ### Narrator Voice (optional, Qwen3-TTS voice cloning)
 
-For the narrator voice, place a WAV reference clip and its transcript in `static_files/narrator_voices/`. The file pair must share the same stem name (e.g. `my_narrator.wav` and `my_narrator.txt`, where the `.txt` contains the exact transcript of the `.wav`). The narrator voice can then be selected in the Gradio UI or passed via CLI. The directory ships with three voice pairs (`default_voice`, `Female Narrator`, `Male Narrator`); drop in your own the same way. The `*.wav` and `*.txt` files you add are gitignored, so nothing you place there will be committed accidentally.
+For the narrator voice, place a WAV reference clip and its transcript in `static_files/narrator_voices/`. The file pair must share the same stem name (e.g. `my_narrator.wav` and `my_narrator.txt`, where the `.txt` contains the exact transcript of the `.wav`). Keep the clip between 6 and 10 seconds — the same range the app's upload UI recommends; clips longer than 10 seconds cause voice bleed-over artifacts (the model repeats words from the end of the reference into the generated audio). The narrator voice can then be selected in the Gradio UI or passed via CLI. The directory ships with three voice pairs (`default_voice`, `Female Narrator`, `Male Narrator`); drop in your own the same way. The `*.wav` and `*.txt` files you add are gitignored, so nothing you place there will be committed accidentally.
 
 ### Full Pipeline Order (CLI)
 
