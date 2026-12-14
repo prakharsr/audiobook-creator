@@ -8,7 +8,7 @@ Sample multi voice audio for a short story generated using *Orpheus TTS* (with a
 
 Sample multi voice audio for a short story generated using *Kokoro TTS* : https://audio.com/prakhar-sharma/audio/generated-sample-multi-voice-audiobook-kokoro
 
-Sample multi voice audio for a short story generated using *Qwen3 TTS* : https://audio.com/prakhar-sharma/audio/generated-sample-multi-voice-audiobook-qwen3-tts
+Sample multi voice audio for a short story generated using *Qwen3 TTS* : https://audio.com/prakhar-sharma/audio/sample-qwen3-tts-multi-voice-audiobook
 
 Watch the demo video:
 
