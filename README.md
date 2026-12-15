@@ -98,7 +98,9 @@ Watch the demo video:
 - Set up your LLM and expose an OpenAI-compatible endpoint (e.g., the recommended `Qwen4-35B-A3B` served by Strata, Basalt or llama.cpp — [LLM Model Recommendations](#llm-model-recommendations) routes by GPU). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
 - **Set up TTS Engine**: Choose between Qwen3-TTS, Kokoro, or Orpheus models:
 
-   ### Option 1: Qwen3-TTS (Recommended - Most Accurate & Highest Quality; Voice Cloning & Voice Design)
+   ### Option 1: Qwen3-TTS (Recommended - Most Accurate & Highest Quality; Voice Cloning & Voice Design; 1 GPU with 16 GB+ VRAM, or 2 GPUs)
+
+   **GPU check before you start:** the server wrapper defaults to the single-GPU profile (`tts_configs/qwen3_tts_single_gpu.yaml`, developed on a 16 GB RTX 5070 Ti). If you have two GPUs, select the dual-GPU profile for the higher concurrency: `export QWEN3_TTS_DEPLOY_PROFILE=tts_configs/qwen3_tts_dual_gpu.yaml` (or set it in `.env` — see the deploy-profiles table inside the section below).
 
    <details>
    <summary>
@@ -134,12 +136,12 @@ Watch the demo video:
 
    **Run one server at a time.** The pipeline is designed so only one model occupies the GPU at any moment — the text LLM is unloaded before the VoiceDesign server starts, and the VoiceDesign server is stopped before the Base server starts (the app's Step 3.5 / 3.6 / 4 instructions walk you through this). Because each server owns the whole GPU while it runs, the default profile pushes GPU utilization and concurrency higher than the conservative upstream defaults.
 
-   **Deploy profiles** — two profiles ship in [`tts_configs/`](tts_configs/), one per machine shape. `QWEN3_TTS_DEPLOY_PROFILE` selects one by path; with that variable unset the wrapper takes `tts_configs/qwen3_tts_dual_gpu.yaml` (its `DEFAULT_PROFILE`), which assumes **two** GPUs — select `single_gpu` on purpose if you have one:
+   **Deploy profiles** — two profiles ship in [`tts_configs/`](tts_configs/), one per machine shape. `QWEN3_TTS_DEPLOY_PROFILE` selects one by path; with that variable unset the wrapper takes `tts_configs/qwen3_tts_single_gpu.yaml` (its `DEFAULT_PROFILE`), which assumes **one** GPU — select `dual_gpu` on purpose if you have two:
 
    | Profile | When to use | As shipped (stage 0 / stage 1) |
    |---|---|---|
-   | `tts_configs/qwen3_tts_dual_gpu.yaml` *(the wrapper's default)* | Two GPUs: Talker on GPU 0, Code2Wav on GPU 1, high concurrency. | `devices` 0 / 1, `max_num_seqs` 64 / 10, `gpu_memory_utilization` 0.3 / 0.3 |
-   | `tts_configs/qwen3_tts_single_gpu.yaml` | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6 / 10, `gpu_memory_utilization` 0.4 / 0.45 |
+   | `tts_configs/qwen3_tts_dual_gpu.yaml` | Two GPUs: Talker on GPU 0, Code2Wav on GPU 1, high concurrency. | `devices` 0 / 1, `max_num_seqs` 64 / 10, `gpu_memory_utilization` 0.3 / 0.3 |
+   | `tts_configs/qwen3_tts_single_gpu.yaml` *(the wrapper's default)* | One consumer GPU (developed on a 16 GB RTX 5070 Ti). Both stages share GPU 0, so their memory fractions are additive. | `devices` 0 / 0, `max_num_seqs` 6 / 10, `gpu_memory_utilization` 0.4 / 0.45 |
 
    The numbers in the last column are the values in those files today — every one of them is overridable from `.env` (below), which is the intended way to fit them to your card.
 
