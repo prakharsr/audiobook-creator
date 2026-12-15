@@ -260,8 +260,9 @@ def case_documented_default_matches_effective() -> None:
         raise AssertionError(
             f"{ENV_SAMPLE.name} advertises the default profile as {documented!r} but "
             f"{SERVE_WRAPPER.relative_to(REPO_ROOT)} DEFAULT_PROFILE is {effective!r}: a "
-            f"reader who trusts the sample and has one GPU gets {effective!r}, which is "
-            f"tuned for two, unless they set QWEN3_TTS_DEPLOY_PROFILE explicitly"
+            f"reader who trusts the sample starts {documented!r} while the wrapper "
+            f"actually launches {effective!r}, unless they set QWEN3_TTS_DEPLOY_PROFILE "
+            f"explicitly"
         )
 
 

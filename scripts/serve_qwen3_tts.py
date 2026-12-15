@@ -51,7 +51,11 @@ load_dotenv()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATED_DIR = REPO_ROOT / "tts_configs" / ".generated"
-DEFAULT_PROFILE = "tts_configs/qwen3_tts_dual_gpu.yaml"
+# Single-GPU is the default (owner decision 2026-12-15, from Reddit release feedback:
+# most users have one consumer GPU, and the dual-GPU profile fails to start on a
+# one-GPU machine). Two-GPU users select qwen3_tts_dual_gpu.yaml with
+# QWEN3_TTS_DEPLOY_PROFILE for the higher concurrency.
+DEFAULT_PROFILE = "tts_configs/qwen3_tts_single_gpu.yaml"
 
 # The serving-stack pairing this repo tells an operator to install, and its one tracked home.
 # Neither name is a dependency of the app: the image installs neither of them, which is what keeps

@@ -1,10 +1,9 @@
 # Qwen3-TTS single-GPU full-card deploy profile.
 #
-# This is the profile for a single consumer GPU: select it with
-# QWEN3_TTS_DEPLOY_PROFILE=tts_configs/qwen3_tts_single_gpu.yaml, because the serve
-# wrapper's default is qwen3_tts_dual_gpu.yaml (DEFAULT_PROFILE in
-# scripts/serve_qwen3_tts.py, which assumes two GPUs). It targets one card (developed
-# against an RTX 5070 Ti, 16 GB) where the audiobook
+# This is the profile for a single consumer GPU, and it is the serve wrapper's
+# default (DEFAULT_PROFILE in scripts/serve_qwen3_tts.py). Two-GPU machines select
+# qwen3_tts_dual_gpu.yaml with QWEN3_TTS_DEPLOY_PROFILE instead. It targets one card
+# (developed against an RTX 5070 Ti, 16 GB) where the audiobook
 # pipeline runs strictly one model at a time -- the text LLM is unloaded before
 # the VoiceDesign server starts, and the VoiceDesign server is stopped before
 # the Base/clone server starts (see app.py Step 3.5 / 3.6 / 4 instructions).
@@ -86,9 +85,10 @@ stages:
     devices: "0"
     # Maintainer-approved PROBE value, UNVERIFIED (2026-09-01): suppress leading
     # codebook-0 silence on x-vector-only (Base/clone) requests. Verify in E2E that it
-    # does not clip real audio before locking this in — that listen has never run, and
-    # the profile the serve wrapper defaults to (qwen3_tts_dual_gpu.yaml) does not set
-    # this key at all, so no other listen covers it. The upstream attribution is
+    # does not clip real audio before locking this in — that listen has never run. Since
+    # 2026-12-15 this profile IS the serve wrapper's default, so the unverified value now
+    # sits on the default path; the dual_gpu profile does not set this key at all, so no
+    # other listen covers it. The upstream attribution is
     # contested and unresolvable on this box: this comment has cited #4966 since the
     # bump, while the 0.28-era notes cited cd3867c37 / #5048 for the same knob, and no
     # 0.28 tree remains here to settle which was right.
