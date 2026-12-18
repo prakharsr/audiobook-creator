@@ -1973,6 +1973,19 @@ async def extract_all_characters_from_full_text(
     failed_set: Set[int] = (
         set(checkpoint.get("pass1_failed_batches", [])) if checkpoint is not None else set()
     )
+    # Consolidation state is invariant during Pass 1 - except on a resume that
+    # re-executes a recorded failure below the done frontier (a completed
+    # run's retry), where every save below happens AFTER consolidation ran.
+    # Carry the checkpoint's consolidation fields through every save, or such
+    # a save would erase consolidation progress the run already paid for. A
+    # fresh run / mid-Pass-1 resume carries the (empty, incomplete) defaults,
+    # identical to not passing them.
+    cons_done_carry = (
+        list(checkpoint.get("consolidation_done", [])) if checkpoint is not None else None
+    )
+    cons_complete_carry = (
+        bool(checkpoint.get("consolidation_complete", False)) if checkpoint is not None else False
+    )
     retried_below_done = False
 
     for batch_idx, (start_idx, end_idx, batch) in enumerate(batches):
@@ -2024,6 +2037,8 @@ async def extract_all_characters_from_full_text(
                 pass1_total_batches=len(batches),
                 pass1_complete=(batch_idx + 1) == len(batches),
                 character_map=character_map,
+                consolidation_done=cons_done_carry,
+                consolidation_complete=cons_complete_carry,
                 pass1_failed_batches=sorted(failed_set),
             )
             continue
@@ -2038,6 +2053,8 @@ async def extract_all_characters_from_full_text(
             pass1_total_batches=len(batches),
             pass1_complete=(batch_idx + 1) == len(batches),
             character_map=character_map,
+            consolidation_done=cons_done_carry,
+            consolidation_complete=cons_complete_carry,
             pass1_failed_batches=sorted(failed_set),
         )
 
@@ -2055,6 +2072,8 @@ async def extract_all_characters_from_full_text(
             pass1_total_batches=len(batches),
             pass1_complete=True,
             character_map=character_map,
+            consolidation_done=cons_done_carry,
+            consolidation_complete=cons_complete_carry,
             pass1_failed_batches=sorted(failed_set),
         )
 
