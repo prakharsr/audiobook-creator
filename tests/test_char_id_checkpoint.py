@@ -41,9 +41,24 @@ Cases:
                                  fresh re-run, not a resume
   9. Interrupt mid-consolidation - resume skips already-consolidated characters,
                                  finishes the rest, then Pass 2 runs to completion
+ 10. Content failure exhausts the retry budget - the batch is recorded as
+                                 FAILED (never complete), the failure reaches the
+                                 step log, and the run continues to a complete jsonl
+ 11. Resume retries a recorded failure and redoes downstream - a mid-Pass-1
+                                 crash precedes the resume; the retry re-asks
+                                 exactly the failed batch, clears it, and (map
+                                 changed) re-consolidates + re-runs Pass 2 from empty
+ 12. Retry recovers on a later attempt - one overflow error then success:
+                                 exactly 2 attempts, batch not recorded
+ 13. Systemic failure inside Pass 1 stops the run - re-raised without retry
+                                 or recording (Pass 1 side of case 7's guarantee)
+ 14. Recovered-but-empty retry triggers no redo - map unchanged:
+                                 consolidation stays complete, Pass 2 resumes
+                                 from the full prefix with zero new calls
 """
 
 import os
+import re
 import sys
 import json
 import shutil
@@ -74,6 +89,14 @@ RUN = {
                                  # stub Agent raises the systemic endpoint error
     "flush_every": 1,
     "max_batch_tokens": 50,
+    # Cases 10-14 drive the REAL extract_character_info_from_batch through
+    # BatchExtractionAgentStub: attempts counted per batch identity, the
+    # failure script per identity, the canned characters a retry recovers, and
+    # the done-frontier value whose save crashes (a mid-Pass-1 interruption).
+    "attempts": {},
+    "batch_behaviors": {},
+    "canned_names": {},
+    "crash_pass1_done_at": None,
 }
 
 # Originals to restore after monkeypatching.
@@ -85,6 +108,8 @@ _ORIG = {
     "Agent": cel.Agent,
     "MAX_BATCH_TOKENS": cel.MAX_BATCH_TOKENS,
     "CHAR_ID_CHECKPOINT_FLUSH_EVERY": cel.CHAR_ID_CHECKPOINT_FLUSH_EVERY,
+    "CHAR_ID_BATCH_RETRY_BASE_DELAY_S": cel.CHAR_ID_BATCH_RETRY_BASE_DELAY_S,
+    "CHAR_ID_BATCH_RETRY_MAX_DELAY_S": cel.CHAR_ID_BATCH_RETRY_MAX_DELAY_S,
 }
 
 
@@ -96,6 +121,10 @@ def _reset_run_state():
     RUN["systemic_error_at"] = None
     RUN["flush_every"] = 1
     RUN["max_batch_tokens"] = 50
+    RUN["attempts"] = {}
+    RUN["batch_behaviors"] = {}
+    RUN["canned_names"] = {}
+    RUN["crash_pass1_done_at"] = None
 
 
 async def fake_pass1(batch_lines, character_map, async_openai_client, model_name, book_text="", fingerprint=""):
@@ -137,8 +166,25 @@ async def fake_consolidate(character_map, checkpoint, async_openai_client, model
             character_map=character_map,
             consolidation_done=list(done),
             consolidation_complete=(len(done) == len(targets)),
+            # Mirrors the real resume contract: consolidation saves carry the
+            # recorded failed batches through, or they would be erased.
+            pass1_failed_batches=meta.get("pass1_failed_batches", []),
         )
         yield f"Consolidated '{name}' ({len(done)}/{len(targets)} total)"
+
+    # Persist the terminal state even when the loop had nothing to do (an
+    # empty target set still completes) - mirrors the real stage's contract.
+    if not (checkpoint and checkpoint.get("consolidation_complete")):
+        cel.save_char_id_checkpoint(
+            fingerprint,
+            pass1_done_batches=meta.get("pass1_done_batches", 0),
+            pass1_total_batches=meta.get("pass1_total_batches", 0),
+            pass1_complete=meta.get("pass1_complete", True),
+            character_map=character_map,
+            consolidation_done=list(done),
+            consolidation_complete=(len(done) == len(targets)),
+            pass1_failed_batches=meta.get("pass1_failed_batches", []),
+        )
 
 
 async def fake_pass2(dialogue_line, context_before, context_after, character_map,
@@ -155,6 +201,101 @@ def fake_count_tokens(text):
     # Pass 1 batch boundaries and the Pass 2 context budget, so a stable
     # substitute keeps the run reproducible without a tokenizer / network.
     return len(text.split())
+
+
+# ── Cases 10-14: the REAL Pass 1 batch function under a stub Agent ──────────
+
+def _batch_identities(text):
+    """One identity per Pass 1 batch, in batch order: the smallest sentence
+    number in the batch (make_book's lines carry unique numbers and batches
+    partition the lines, so the identity is a stable per-batch key). Mirrors
+    the stub's prompt parsing."""
+    identities = []
+    for _, _, batch in cel.compute_pass1_batches(cel.preprocess_text_into_lines(text)):
+        nums = [int(m) for m in re.findall(r"sentence number (\d+)", "\n".join(batch))]
+        identities.append(min(nums) if nums else -1)
+    return identities
+
+
+def _canned_extraction_result(names):
+    """A CharacterExtractionResult for the stub Agent's success path. The
+    default is empty (a batch that extracts nothing); named characters INSERT
+    - in these cases the map holds only the pseudo entries (or one far-away
+    name), so the finder yields zero candidates and no disambiguation Agent
+    call is made."""
+    characters = []
+    for name in names:
+        kwargs = {
+            "operation": "insert",
+            "name": name,
+            "age": "adult",
+            "gender": "female",
+            "description": f"offline stub character {name}",
+            "age_description": "adult",
+            "personality_traits": ["neutral"],
+            "speaking_style": "neutral",
+        }
+        if cel._INCLUDE_REASONING_FIELDS:
+            kwargs["reason"] = "offline stub extraction"
+        characters.append(cel.CharacterInfo(**kwargs))
+    return cel.CharacterExtractionResult(characters=characters)
+
+
+class _StubRunResult:
+    """Stands in for a pydantic-ai RunResult on the stub Agent's success path
+    (the REAL batch fn consumes .usage() and .output)."""
+    input_tokens = 1
+    output_tokens = 1
+    total_tokens = 2
+
+    def __init__(self, output):
+        self._output = output
+
+    def usage(self):
+        return self
+
+    @property
+    def output(self):
+        return self._output
+
+
+class BatchExtractionAgentStub:
+    """Stands in for pydantic-ai's Agent at the Pass 1 extraction boundary
+    (cases 10-14): the REAL extract_character_info_from_batch runs (its retry
+    loop is under test), this stub is its LLM boundary. It identifies the
+    batch by the smallest sentence number in the prompt, counts attempts per
+    identity, and follows the RUN script: "fail" (every attempt raises a
+    content-level 400), "overflow_once" (the first attempt raises a
+    context-overflow 400), "systemic" (a 5xx). Successes return the canned
+    (default empty) extraction result."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def run(self, user_prompt):
+        nums = [int(m) for m in re.findall(r"sentence number (\d+)", user_prompt)]
+        identity = min(nums) if nums else -1
+        attempts = RUN["attempts"].get(identity, 0) + 1
+        RUN["attempts"][identity] = attempts
+        behavior = RUN["batch_behaviors"].get(identity)
+        if behavior == "systemic":
+            raise ModelHTTPError(500, "offline-systemic-test", b"")
+        if behavior == "fail":
+            raise ModelHTTPError(400, "offline-content-test", b"stub content failure after agent retries")
+        if behavior == "overflow_once" and attempts == 1:
+            raise ModelHTTPError(400, "offline-overflow-test", b"exceed_context_size")
+        return _StubRunResult(_canned_extraction_result(RUN["canned_names"].get(identity, ())))
+
+
+def _use_real_batch_fn_with_stub_agent():
+    """Cases 10-14 drive the REAL extract_character_info_from_batch with the
+    stub Agent as its LLM boundary; Pass 2, consolidation and the tokenizer
+    stay faked, and the retry-delay knobs go to ~0 so the backoff sleeps are
+    instant."""
+    cel.extract_character_info_from_batch = _ORIG["extract_character_info_from_batch"]
+    cel.Agent = BatchExtractionAgentStub
+    cel.CHAR_ID_BATCH_RETRY_BASE_DELAY_S = 0.0
+    cel.CHAR_ID_BATCH_RETRY_MAX_DELAY_S = 0.0
 
 
 def _install_fakes():
@@ -177,6 +318,8 @@ def _restore_fakes():
     cel.Agent = _ORIG["Agent"]
     cel.MAX_BATCH_TOKENS = _ORIG["MAX_BATCH_TOKENS"]
     cel.CHAR_ID_CHECKPOINT_FLUSH_EVERY = _ORIG["CHAR_ID_CHECKPOINT_FLUSH_EVERY"]
+    cel.CHAR_ID_BATCH_RETRY_BASE_DELAY_S = _ORIG["CHAR_ID_BATCH_RETRY_BASE_DELAY_S"]
+    cel.CHAR_ID_BATCH_RETRY_MAX_DELAY_S = _ORIG["CHAR_ID_BATCH_RETRY_MAX_DELAY_S"]
 
 
 def _crash():
@@ -683,6 +826,245 @@ def case_interrupt_consolidation():
     _verify_jsonl(text, "case9")
 
 
+def case_content_failure_recorded_and_surfaced():
+    """Case 10: a content-level failure exhausts the bounded retry budget; the
+    batch is recorded as FAILED (never complete), the failure reaches the step
+    log as a yielded message, and the run continues to a complete jsonl."""
+    _fresh_case_dir("case10")
+    _use_real_batch_fn_with_stub_agent()
+    text = make_book(50)
+    identities = _batch_identities(text)
+    total_batches = len(identities)
+    k = 2  # the failing batch's 0-based index
+    assert k < total_batches, "[case10] book too small"
+    RUN["batch_behaviors"][identities[k]] = "fail"
+
+    yields, crashed = asyncio_run(_drive(text, force_fresh=False))
+    assert not crashed, "[case10] unexpected crash"
+
+    # Exactly the bounded budget for the failing batch, one attempt for the rest.
+    assert RUN["attempts"][identities[k]] == cel.CHAR_ID_BATCH_MAX_ATTEMPTS, \
+        f"[case10] failing batch attempts {RUN['attempts'][identities[k]]} != {cel.CHAR_ID_BATCH_MAX_ATTEMPTS}"
+    for ident in identities:
+        if ident != identities[k]:
+            assert RUN["attempts"][ident] == 1, \
+                f"[case10] batch {ident} attempts {RUN['attempts'][ident]} != 1"
+
+    # Recorded as failed - never as complete - with the loop finished.
+    meta = _read_meta()
+    assert meta["pass1_failed_batches"] == [k], \
+        f"[case10] pass1_failed_batches={meta['pass1_failed_batches']}, expected [{k}]"
+    assert meta["pass1_complete"] is True, "[case10] the loop finished: degrade-and-continue"
+    assert meta["pass1_done_batches"] == total_batches, "[case10] done frontier"
+
+    # Surfaced: the failure message, the durable end-of-run summary, and the
+    # entry point's completion message (the last progress string in the UI).
+    assert any(
+        isinstance(y, str) and f"batch {k + 1}/{total_batches} failed" in y for y in yields
+    ), "[case10] no failure message yielded"
+    assert any(
+        isinstance(y, str) and y.startswith("Character identification finished")
+        and "failed Pass 1 batch" in y for y in yields
+    ), "[case10] no end-of-run failure summary"
+    assert isinstance(yields[-1], str) and "failed Pass 1 batch" in yields[-1], \
+        f"[case10] completion message must carry the note, got {yields[-1]!r}"
+
+    _verify_jsonl(text, "case10")
+
+
+def case_resume_retries_failure_and_redoes_downstream():
+    """Case 11: a fresh run records batch k as failed and then crashes mid-Pass
+    1; the resume re-asks exactly batch k, clears it from the failed list, and
+    - the recovered character changed the map - re-consolidates and re-runs
+    Pass 2 from empty."""
+    _fresh_case_dir("case11")
+    _use_real_batch_fn_with_stub_agent()
+    text = make_book(50)
+    items = cel.preprocess_text_into_lines(text)
+    identities = _batch_identities(text)
+    total_batches = len(identities)
+    total_dialogue = sum(1 for it in items if it["type"] == "dialogue")
+    k = 2
+    assert k + 1 < total_batches, "[case11] need a batch after the failure"
+
+    # Run 1: batch k fails (recorded), the next batch succeeds, and the save
+    # at the following done frontier crashes (a mid-Pass-1 interruption).
+    RUN["batch_behaviors"][identities[k]] = "fail"
+    RUN["crash_pass1_done_at"] = k + 2
+    orig_save = cel.save_char_id_checkpoint
+
+    def crash_on_done_save(fingerprint, **kwargs):
+        if RUN["crash_pass1_done_at"] is not None \
+                and kwargs.get("pass1_done_batches") == RUN["crash_pass1_done_at"]:
+            _crash()
+        return orig_save(fingerprint, **kwargs)
+
+    try:
+        cel.save_char_id_checkpoint = crash_on_done_save
+        _, crashed1 = asyncio_run(_drive(text, force_fresh=False))
+    finally:
+        cel.save_char_id_checkpoint = orig_save
+    assert crashed1, "[case11] run 1 must crash mid-Pass 1"
+
+    assert RUN["attempts"][identities[k]] == cel.CHAR_ID_BATCH_MAX_ATTEMPTS, \
+        "[case11] the failing batch must exhaust the budget before the crash"
+    meta = _read_meta()
+    assert meta["pass1_failed_batches"] == [k], \
+        f"[case11] pass1_failed_batches={meta['pass1_failed_batches']}, expected [{k}]"
+    assert meta["pass1_done_batches"] == k + 1, \
+        f"[case11] done frontier {meta['pass1_done_batches']} != {k + 1} (the failure record)"
+    assert meta["pass1_complete"] is False, "[case11] Pass 1 must be incomplete at the crash"
+
+    # Run 2: resume. The retry of batch k succeeds and recovers one character.
+    _reset_run_state()
+    RUN["canned_names"][identities[k]] = ("alice",)
+    yields2, crashed2 = asyncio_run(_drive(text, force_fresh=False))
+    assert not crashed2, "[case11] resume crashed"
+    assert yields2[0].startswith("Resuming: 1 failed Pass 1 batch(es)"), \
+        f"[case11] resume mode={yields2[0]!r}"
+
+    # The resume re-asks exactly batch k (one attempt - it succeeds), the
+    # batches after the crash point run once each, and the batches before k
+    # stay skipped (zero attempts).
+    assert RUN["attempts"].get(identities[k]) == 1, \
+        f"[case11] retried batch attempts {RUN['attempts'].get(identities[k])} != 1"
+    for ident in identities[k + 1:]:
+        assert RUN["attempts"][ident] == 1, f"[case11] batch {ident} attempts != 1"
+    for ident in identities[:k]:
+        assert ident not in RUN["attempts"], f"[case11] skipped batch {ident} must not be re-asked"
+
+    meta2 = _read_meta()
+    assert meta2["pass1_failed_batches"] == [], "[case11] the retry must clear the record"
+    assert meta2["pass1_done_batches"] == total_batches and meta2["pass1_complete"] is True, \
+        "[case11] done frontier must end complete"
+
+    # Redo fired (the recovered character changed the map): consolidation
+    # re-ran and Pass 2 re-attributed every dialogue line from empty.
+    assert RUN["counters"]["consolidation"] >= 1, \
+        f"[case11] consolidation calls {RUN['counters']['consolidation']} != >= 1 (redo)"
+    assert RUN["counters"]["pass2"] == total_dialogue, \
+        f"[case11] pass2 calls {RUN['counters']['pass2']} != {total_dialogue} (redo from empty)"
+    _verify_jsonl(text, "case11")
+
+
+def case_retry_recovers_on_later_attempt():
+    """Case 12: a retry recovers on a later attempt (one context-overflow
+    error, then success): exactly 2 attempts for the batch, and it is not
+    recorded as failed."""
+    _fresh_case_dir("case12")
+    _use_real_batch_fn_with_stub_agent()
+    text = make_book(50)
+    identities = _batch_identities(text)
+    k = 2
+    RUN["batch_behaviors"][identities[k]] = "overflow_once"
+
+    yields, crashed = asyncio_run(_drive(text, force_fresh=False))
+    assert not crashed, "[case12] unexpected crash"
+    assert RUN["attempts"][identities[k]] == 2, \
+        f"[case12] attempts {RUN['attempts'][identities[k]]} != 2 (one overflow, then success)"
+    meta = _read_meta()
+    assert meta["pass1_failed_batches"] == [], \
+        f"[case12] pass1_failed_batches={meta['pass1_failed_batches']}, expected []"
+    assert meta["pass1_complete"] is True and meta["pass1_done_batches"] == len(identities), \
+        "[case12] the run must finish complete"
+    assert not any(isinstance(y, str) and y.startswith("Pass 1: batch") for y in yields), \
+        "[case12] a recovered batch must not yield a failure message"
+    assert isinstance(yields[-1], str) and yields[-1].startswith("Character Identification Completed."), \
+        f"[case12] completion message={yields[-1]!r}"
+    _verify_jsonl(text, "case12")
+
+
+async def _drive_collect_error(text):
+    """Drive the entry point collecting yields, returning (yields, error)
+    instead of letting the exception escape the asyncio.run call."""
+    yields = []
+    error = None
+    try:
+        async for y in entry.identify_characters_and_output_book_to_jsonl(text, force_fresh=False):
+            yields.append(y)
+    except Exception as e:
+        error = e
+    return yields, error
+
+
+def case_systemic_failure_from_pass1_stops_run():
+    """Case 13: a systemic endpoint failure inside Pass 1 re-raises without
+    retry or recording and stops the run - the Pass 1 side of case 7's
+    guarantee."""
+    _fresh_case_dir("case13")
+    _use_real_batch_fn_with_stub_agent()
+    text = make_book(50)
+    identities = _batch_identities(text)
+    k = 2
+    assert k < len(identities), "[case13] book too small"
+    RUN["batch_behaviors"][identities[k]] = "systemic"
+
+    yields, error = asyncio_run(_drive_collect_error(text))
+
+    assert isinstance(error, ModelHTTPError) and error.status_code == 500, \
+        f"[case13] expected the 5xx to re-raise, got {error!r}"
+    assert RUN["attempts"][identities[k]] == 1, \
+        "[case13] a systemic failure must not be retried"
+    meta = _read_meta()
+    assert meta["pass1_done_batches"] == k, \
+        f"[case13] done frontier {meta['pass1_done_batches']} != {k} (batches before the failure)"
+    assert meta["pass1_failed_batches"] == [], \
+        "[case13] nothing recorded - the run stopped, it did not degrade"
+    assert not any(isinstance(y, str) and y.startswith("Pass 1: batch") for y in yields), \
+        "[case13] no failure message - the error re-raised instead"
+
+
+def case_recovered_but_empty_retry_triggers_no_redo():
+    """Case 14: a resumed retry of a recorded failure succeeds but extracts
+    nothing - the map is unchanged, so consolidation stays complete and Pass 2
+    resumes from the full prefix with zero new dialogue calls."""
+    _fresh_case_dir("case14")
+    _use_real_batch_fn_with_stub_agent()
+    text = make_book(50)
+    identities = _batch_identities(text)
+    total_batches = len(identities)
+    total_items = len(cel.preprocess_text_into_lines(text))
+    k = 2
+
+    # Run 1: batch k fails and is recorded; the run completes degraded.
+    RUN["batch_behaviors"][identities[k]] = "fail"
+    _, crashed1 = asyncio_run(_drive(text, force_fresh=False))
+    assert not crashed1, "[case14] run 1 crashed"
+    meta = _read_meta()
+    assert meta["pass1_failed_batches"] == [k], "[case14] the failure must be recorded"
+    assert meta["pass1_complete"] is True, "[case14] degrade-and-continue: Pass 1 complete"
+    assert meta["consolidation_complete"] is True, "[case14] consolidation must be complete"
+    jsonl_before = _read_jsonl()
+    assert len(jsonl_before) == total_items, "[case14] jsonl incomplete after run 1"
+
+    # Run 2: resume; the retry succeeds with zero characters (the default).
+    _reset_run_state()
+    yields2, crashed2 = asyncio_run(_drive(text, force_fresh=False))
+    assert not crashed2, "[case14] resume crashed"
+    assert yields2[0].startswith("Resuming: 1 failed Pass 1 batch(es)"), \
+        f"[case14] resume mode={yields2[0]!r}"
+    assert RUN["attempts"].get(identities[k]) == 1, "[case14] the retry must be re-asked once"
+
+    # No redo: the map is unchanged, consolidation stays complete and Pass 2
+    # makes zero new dialogue calls.
+    assert RUN["counters"]["consolidation"] == 0, \
+        f"[case14] consolidation calls {RUN['counters']['consolidation']} != 0"
+    assert RUN["counters"]["pass2"] == 0, \
+        f"[case14] pass2 calls {RUN['counters']['pass2']} != 0"
+
+    # The retry succeeded, so the record clears; and the checkpoint stays
+    # consistent for a later resume (the done frontier not rewound below the
+    # total by the retry's save).
+    meta2 = _read_meta()
+    assert meta2["pass1_failed_batches"] == [], "[case14] the successful retry must clear the record"
+    assert meta2["pass1_done_batches"] == total_batches and meta2["pass1_complete"] is True, \
+        "[case14] the done frontier must not rewind"
+    assert meta2["consolidation_complete"] is True, "[case14] consolidation state must survive"
+    assert _read_jsonl() == jsonl_before, "[case14] jsonl must be unchanged"
+    assert isinstance(yields2[-1], str) and yields2[-1].startswith("Character Identification Completed."), \
+        f"[case14] completion message={yields2[-1]!r}"
+
+
 def asyncio_run(coro):
     return asyncio.run(coro)
 
@@ -697,6 +1079,11 @@ CASES = [
     ("7 systemic LLM failure stops run", case_systemic_llm_failure_stops_run),
     ("8 corrupt prefix rejected", case_corrupt_prefix_rejected),
     ("9 interrupt mid-consolidation", case_interrupt_consolidation),
+    ("10 content failure recorded and surfaced", case_content_failure_recorded_and_surfaced),
+    ("11 resume retries failure, redoes downstream", case_resume_retries_failure_and_redoes_downstream),
+    ("12 retry recovers on later attempt", case_retry_recovers_on_later_attempt),
+    ("13 systemic failure inside Pass 1 stops run", case_systemic_failure_from_pass1_stops_run),
+    ("14 empty retry triggers no redo", case_recovered_but_empty_retry_triggers_no_redo),
 ]
 
 
