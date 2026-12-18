@@ -369,6 +369,10 @@ def compute_character_ui_state(state: dict, base_char_text: str):
       button and shows the Resume / Start Fresh row, with the resume label
       carrying the checkpoint progress; no usable checkpoint falls back to
       the plain Identify button (with the checkpoint-invalid reason shown)
+    - completed: the plain Identify button, UNLESS the checkpoint still
+      records failed Pass 1 batches (a degrade-and-continue run) - then the
+      Resume / Start Fresh row shows so those batches can be retried from
+      the app (resume re-asks exactly the recorded batches)
     - otherwise: plain Identify button
     """
     status = state.get("character_identification", {}).get("status", "pending")
@@ -389,6 +393,28 @@ def compute_character_ui_state(state: dict, base_char_text: str):
             )
             return False, True, label, char_text
         return True, False, DEFAULT_RESUME_LABEL, base_char_text + "\n" + summary["reason"]
+
+    if status == "completed":
+        # A run that COMPLETED with recorded failed Pass 1 batches (issue #41's
+        # degrade-and-continue) still owes its user the retry: the completion
+        # message names the failed batches, and this row is the app-side action -
+        # resume re-asks exactly the recorded batches (and redoes downstream if
+        # a retry recovers characters); Start Fresh re-runs. A completed run
+        # with nothing recorded keeps the plain next-step UI.
+        summary = get_char_id_checkpoint_summary(model_name)
+        if (
+            summary is not None
+            and summary.get("resumable")
+            and summary.get("pass1_failed_count", 0)
+        ):
+            label = (
+                f"{DEFAULT_RESUME_LABEL} — {summary['detail']} ({summary['pct']:.0f}%)"
+            )
+            char_text = base_char_text + (
+                f"\nResumable checkpoint: {summary['detail']} ({summary['pct']:.0f}%). "
+                "Resume retries the recorded failed batches; Start Fresh re-runs."
+            )
+            return False, True, label, char_text
 
     return True, False, DEFAULT_RESUME_LABEL, base_char_text
 
@@ -515,8 +541,10 @@ with gr.Blocks() as gradio_app:
             
             identify_btn = gr.Button("Identify Characters", variant="primary")
 
-            # Shown by the polling timer only while a resumable checkpoint exists
-            # (step interrupted or failed); then the plain Identify button hides.
+            # Shown by the polling timer while a resumable checkpoint exists and
+            # offers something to resume: step interrupted or failed, or a
+            # completed run whose checkpoint still records failed Pass 1
+            # batches; then the plain Identify button hides.
             with gr.Row(visible=False) as char_resume_row:
                 resume_btn = gr.Button("Resume Character Identification", variant="primary")
                 fresh_start_btn = gr.Button("Start Fresh", variant="secondary")

@@ -277,9 +277,11 @@ def clear_char_id_checkpoint() -> None:
 
 
 def get_char_id_checkpoint_summary(model_name: str) -> Optional[dict]:
-    """UI-facing checkpoint summary, called only while the step is
-    interrupted/failed. Returns None when no checkpoint exists at all
-    (nothing to resume); otherwise {resumable, stage, detail, pct, reason}.
+    """UI-facing checkpoint summary, called while the step is
+    interrupted/failed, and while a completed run's checkpoint still records
+    failed Pass 1 batches (the Resume row). Returns None when no checkpoint
+    exists at all (nothing to resume); otherwise {resumable, stage, detail,
+    pct, reason} - the resumable branches also carry pass1_failed_count.
     """
     if not os.path.exists("converted_book.txt"):
         return None
@@ -317,6 +319,7 @@ def get_char_id_checkpoint_summary(model_name: str) -> Optional[dict]:
             "stage": stage,
             "detail": detail,
             "pct": pct,
+            "pass1_failed_count": len(failed),
             "reason": None,
         }
     done = checkpoint["pass1_done_batches"]
@@ -329,6 +332,7 @@ def get_char_id_checkpoint_summary(model_name: str) -> Optional[dict]:
         "stage": "pass1",
         "detail": detail,
         "pct": (100.0 * done / total) if total else 0.0,
+        "pass1_failed_count": len(failed),
         "reason": None,
     }
 
