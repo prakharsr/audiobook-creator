@@ -68,6 +68,19 @@ load_dotenv()
 # thinking ON for coverage) and does not import this.
 NO_THINK_MODE = os.environ.get("NO_THINK_MODE", "false")
 
+# Hosted-provider mode (the "no GPU" route, issue #40). Strict hosted OpenAI-compatible
+# endpoints reject the vLLM / llama.cpp-specific fields the local stack needs: measured
+# 2026-12-18 against Gemini's compatibility endpoint, a request carrying
+# chat_template_kwargs / top_k / min_p / repetition_penalty fails with 400 "Unknown name",
+# and the default reasoning level (xhigh) is rejected by gemini-3.5-flash-lite too.
+# When this is exactly "true" (same lower-case convention as NO_THINK_MODE), the wire
+# sends none of those fields - no chat_template_kwargs, no reasoning_effort, no
+# top_k / min_p / repetition_penalty. temperature and top_p still go out: standard
+# OpenAI fields every compatible endpoint accepts. NO_THINK_MODE is inert on this
+# route (its only wire and fingerprint effect runs through these fields). Default
+# "false" keeps local-stack payloads byte-identical.
+HOSTED_PROVIDER = os.environ.get("HOSTED_PROVIDER", "false")
+
 # Whether to include reasoning/thinking fields in pydantic output schemas.
 LLM_SCHEMA_REASONING_FIELDS = os.environ.get("LLM_SCHEMA_REASONING_FIELDS", "false")
 

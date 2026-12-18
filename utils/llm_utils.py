@@ -29,6 +29,7 @@ from utils.text_preprocessing import normalize_unicode_for_tts
 from utils.llm_settings import (
     TTS_SPEED,
     NO_THINK_MODE,
+    HOSTED_PROVIDER,
     LLM_SCHEMA_REASONING_FIELDS,
     LLM_REASONING_EFFORT,
     LLM_TEMPERATURE,
@@ -123,6 +124,14 @@ def _is_no_think_enabled():
     # string the fingerprint hashes verbatim is `LLM_SCHEMA_REASONING_FIELDS`, not this one.
     return NO_THINK_MODE == "true"
 
+def _is_hosted_provider_enabled():
+    # Same exact-lower-case-string convention as _is_no_think_enabled: both knobs arrive as
+    # strings straight from os.environ.get, and .env_sample documents exactly those two
+    # spellings ("True" with a capital T stays off, same as NO_THINK_MODE). On this route the
+    # character-ID fingerprint moves anyway - the hashed build_model_settings payload loses
+    # the provider-specific fields - so a hosted run never resumes a local-stack checkpoint.
+    return HOSTED_PROVIDER == "true"
+
 def is_schema_reasoning_enabled():
     """Whether to include reasoning/thinking fields in pydantic output schemas.
     Controlled by LLM_SCHEMA_REASONING_FIELDS env var (default false)."""
@@ -137,6 +146,9 @@ def check_if_have_to_include_no_think_token():
 def get_thinking_extra_body(reasoning_effort=None):
     """Returns the extra_body dict that controls thinking + reasoning level on the wire.
 
+    - HOSTED_PROVIDER=true (hosted-API route, no local GPU): sends no provider-specific
+      fields at all - an empty dict. This branch wins over NO_THINK_MODE. See the
+      HOSTED_PROVIDER comment in utils/llm_settings.py for the measured 400s it avoids.
     - NO_THINK_MODE=true (legacy mode for non-thinking models): sends
       {"chat_template_kwargs": {"enable_thinking": False}} and nothing else.
     - NO_THINK_MODE=false (thinking models, e.g. Qwen3.8 on llama.cpp started
@@ -148,6 +160,8 @@ def get_thinking_extra_body(reasoning_effort=None):
     per-task env override (passed through by the call site) > LLM_REASONING_EFFORT
     global env var (default "xhigh").
     """
+    if _is_hosted_provider_enabled():
+        return {}
     if _is_no_think_enabled():
         return {"chat_template_kwargs": {"enable_thinking": False}}
     extra_body = {"chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": True}}
@@ -196,7 +210,9 @@ def build_model_settings(task_type="general", reasoning_effort=None):
     Build a model_settings dict ready for pydantic-ai Agent or raw OpenAI calls.
     Merges sampling params with thinking/reasoning extra_body. top_k, min_p and
     repetition_penalty ride in extra_body (pydantic-ai's ModelSettings does not
-    expose them as first-class fields).
+    expose them as first-class fields). On the hosted route (HOSTED_PROVIDER=true)
+    the three are omitted - strict hosted endpoints 400 on them - and only
+    temperature/top_p go out.
 
     Args:
         task_type: "deterministic" or "general"
@@ -208,9 +224,12 @@ def build_model_settings(task_type="general", reasoning_effort=None):
     """
     sampling = get_sampling_params(task_type)
     extra_body = get_thinking_extra_body(reasoning_effort) or {}
-    extra_body["top_k"] = sampling["top_k"]
-    extra_body["min_p"] = sampling["min_p"]
-    extra_body["repetition_penalty"] = sampling["repetition_penalty"]
+    if not _is_hosted_provider_enabled():
+        # The three llama.cpp sampling fields ride in extra_body; a strict hosted
+        # endpoint 400s on them, so the hosted route sends temperature/top_p only.
+        extra_body["top_k"] = sampling["top_k"]
+        extra_body["min_p"] = sampling["min_p"]
+        extra_body["repetition_penalty"] = sampling["repetition_penalty"]
 
     return {
         "temperature": sampling["temperature"],

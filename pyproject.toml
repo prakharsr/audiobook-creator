@@ -399,4 +399,5 @@ override-dependencies = [
 "scripts/qa/voice_design_morph_probe.py" = ["E402"]
 "tests/test_char_id_checkpoint.py" = ["E402"]
 "tests/test_character_name_resolution.py" = ["E402"]
+"tests/test_hosted_provider_mode.py" = ["E402"]
 "tests/test_voice_design_parallel.py" = ["E402"]
