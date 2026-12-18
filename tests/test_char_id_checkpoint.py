@@ -55,6 +55,9 @@ Cases:
  14. Recovered-but-empty retry triggers no redo - map unchanged:
                                  consolidation stays complete, Pass 2 resumes
                                  from the full prefix with zero new calls
+ 15. Connection error mid-consolidation - the REAL stage saves every completed
+                                 character, re-raises the systemic error (never
+                                 swallows it), and a resume re-asks only the rest
 """
 
 import os
@@ -1065,6 +1068,117 @@ def case_recovered_but_empty_retry_triggers_no_redo():
         f"[case14] completion message={yields2[-1]!r}"
 
 
+def case_systemic_connection_error_mid_consolidation_is_resumable():
+    """Case 15: an LLM connection error (systemic) during consolidation stops the
+    run with every completed character saved; the error re-raises (never
+    swallowed), and a resume re-asks only the remaining characters. Drives the
+    REAL consolidate_character_descriptions with the Agent boundary stubbed -
+    case 9 pins the resume mechanics through the fake stage; this case pins the
+    real stage's systemic re-raise and per-character saves."""
+    _fresh_case_dir("case15")
+    cel.consolidate_character_descriptions = _ORIG["consolidate_character_descriptions"]
+
+    def _entry(name):
+        return {"name": name, "age": "adult", "gender": "female",
+                "gender_score": 5, "description": f"accumulated scenes of {name}",
+                "age_description": "adult", "personality_traits": ["neutral"],
+                "speaking_style": "neutral"}
+
+    class _ConsolOutput:
+        def __init__(self, description):
+            self.description = description
+
+    character_map = {
+        "narrator": _entry("narrator"), "unknown": _entry("unknown"),
+        "alice": _entry("alice"), "bob": _entry("bob"), "carol": _entry("carol"),
+    }
+    asked = []
+    fail_bob = True
+
+    class ConsolidationAgentStub:
+        """Stands in for pydantic-ai's Agent at the consolidation LLM boundary:
+        alice succeeds, bob raises a connection error (systemic), carol is never
+        reached in the failed run; after the flip, bob and carol succeed."""
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def run(self, user_prompt):
+            who = next((n for n in ("alice", "bob", "carol") if n in user_prompt), "?")
+            asked.append(who)
+            if fail_bob and who == "bob":
+                raise openai.APIConnectionError(
+                    request=httpx.Request("POST", "http://offline-stub/v1/chat/completions"))
+            return _StubRunResult(_ConsolOutput(f"final identity of {who}"))
+
+    cel.Agent = ConsolidationAgentStub
+    client = openai.AsyncOpenAI(base_url="http://offline-stub/v1", api_key="test")
+
+    # As production leaves it: Pass 1 complete, meta on disk, consolidation not run.
+    cel.save_char_id_checkpoint(
+        "test-fp",
+        pass1_done_batches=5,
+        pass1_total_batches=5,
+        pass1_complete=True,
+        character_map=character_map,
+    )
+
+    async def _drive_consolidation(cm, cp):
+        collected = []
+        error = None
+        try:
+            async for u in cel.consolidate_character_descriptions(
+                    cm, cp, client, "test-model", "test-fp"):
+                collected.append(u)
+        except Exception as e:
+            error = e
+        return collected, error
+
+    yields, error = asyncio_run(_drive_consolidation(character_map, None))
+
+    # The connection error re-raised (systemic), never swallowed or degraded.
+    assert isinstance(error, openai.APIConnectionError), \
+        f"[case15] expected the connection error to re-raise, got {error!r}"
+    assert asked == ["alice", "bob"], f"[case15] asked={asked}, expected ['alice', 'bob']"
+    assert yields[0].startswith("Consolidating character descriptions: 3 of 3 remaining."), \
+        f"[case15] first yield={yields[0]!r}"
+
+    # Every completed character is saved; the failed one keeps its accumulated
+    # description; the run stopped mid-stage.
+    meta = _read_meta()
+    assert meta["consolidation_done"] == ["alice"], \
+        f"[case15] consolidation_done={meta['consolidation_done']}, expected ['alice']"
+    assert meta["consolidation_complete"] is False, "[case15] the run stopped mid-stage"
+    assert meta["pass1_complete"] is True and meta["pass1_failed_batches"] == [], \
+        "[case15] Pass 1 state must be carried through the consolidation save"
+    assert character_map["alice"]["description"] == "final identity of alice"
+    assert character_map["bob"]["description"] == "accumulated scenes of bob", \
+        "[case15] the character that failed must keep its accumulated description"
+
+    # Resume: only the remaining characters are re-asked; none of the completed
+    # work is redone, nothing is dropped.
+    fail_bob = False
+    asked.clear()
+    resumed_checkpoint = _read_meta()
+    cm_resume = resumed_checkpoint["character_map"]
+    yields2, error2 = asyncio_run(_drive_consolidation(cm_resume, resumed_checkpoint))
+
+    assert error2 is None, f"[case15] resume crashed: {error2!r}"
+    assert asked == ["bob", "carol"], f"[case15] asked={asked}, expected ['bob', 'carol']"
+    assert yields2[0].startswith("Consolidating character descriptions: 2 of 3 remaining."), \
+        f"[case15] resume first yield={yields2[0]!r}"
+    meta2 = _read_meta()
+    assert set(meta2["consolidation_done"]) == {"alice", "bob", "carol"}, \
+        f"[case15] consolidation_done={meta2['consolidation_done']}"
+    assert meta2["consolidation_complete"] is True, "[case15] resume must finish the stage"
+    assert cm_resume["bob"]["description"] == "final identity of bob"
+    assert cm_resume["carol"]["description"] == "final identity of carol"
+    assert cm_resume["alice"]["description"] == "final identity of alice", \
+        "[case15] the completed character must not be redone"
+    assert any("Consolidated 'bob' (2/3 total)" in y for y in yields2 if isinstance(y, str))
+    assert any("Consolidated 'carol' (3/3 total)" in y for y in yields2 if isinstance(y, str))
+
+
 def asyncio_run(coro):
     return asyncio.run(coro)
 
@@ -1084,6 +1198,7 @@ CASES = [
     ("12 retry recovers on later attempt", case_retry_recovers_on_later_attempt),
     ("13 systemic failure inside Pass 1 stops run", case_systemic_failure_from_pass1_stops_run),
     ("14 empty retry triggers no redo", case_recovered_but_empty_retry_triggers_no_redo),
+    ("15 connection error mid-consolidation is resumable", case_systemic_connection_error_mid_consolidation_is_resumable),
 ]
 
 
