@@ -20,7 +20,7 @@ import asyncio
 import traceback
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
-from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
+from utils.llm_utils import clean_thinking_tags, build_model_settings
 from utils.prompts import EMOTION_TAGS_SYSTEM_PROMPT, render_emotion_tags_user
 import tiktoken
 
@@ -547,21 +547,23 @@ async def enhance_text_with_emotions(text_segment, semaphore=None):
         user_tokens = count_tokens(user_prompt)
         total_input_tokens = system_tokens + user_tokens
         
-        sampling = get_sampling_params("general")
-        extra_body = get_thinking_extra_body() or {}
-        extra_body["top_k"] = sampling["top_k"]
-        extra_body["min_p"] = sampling["min_p"]
-        extra_body["repetition_penalty"] = sampling["repetition_penalty"]
+        # Sampling and thinking fields come from build_model_settings - the single
+        # assembly point, which also carries the HOSTED_PROVIDER gate. This site used
+        # to duplicate the assembly and bypass that gate, so a hosted run 400'd here
+        # on top_k / min_p / repetition_penalty. The timeout stays a direct settings
+        # read (the shape tests/test_character_name_resolution.py case 26 holds);
+        # build_model_settings resolves the same live declaration.
+        model_settings = build_model_settings("general")
         response = await openai_llm_client.chat.completions.create(
             model=model_name,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            temperature=sampling["temperature"],
-            top_p=sampling["top_p"],
+            temperature=model_settings["temperature"],
+            top_p=model_settings["top_p"],
             timeout=llm_settings.LLM_TIMEOUT,
-            extra_body=extra_body,
+            extra_body=model_settings["extra_body"],
         )
         enhanced_text = response.choices[0].message.content.strip()
         cleaned_content = clean_thinking_tags(enhanced_text)

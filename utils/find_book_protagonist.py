@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup
 import traceback
 from openai import AsyncOpenAI
 
-from utils.llm_utils import clean_thinking_tags, get_thinking_extra_body, get_sampling_params
+from utils.llm_utils import clean_thinking_tags, build_model_settings
 # `LLM_TIMEOUT` is read through the settings module, not imported by name: this file is handed the
 # client rather than building one, so its request is the only timeout in its path and must resolve
 # the single live declaration. tests/test_character_name_resolution.py case 26 holds both halves.
@@ -232,21 +232,24 @@ async def find_book_protagonist_using_search_engine_and_llm(book_title, async_op
             
             # Make the API call to LLM
 
-            sampling = get_sampling_params("general")
-            extra_body = get_thinking_extra_body() or {}
-            extra_body["top_k"] = sampling["top_k"]
-            extra_body["min_p"] = sampling["min_p"]
-            extra_body["repetition_penalty"] = sampling["repetition_penalty"]
+            # Sampling and thinking fields come from build_model_settings - the single
+            # assembly point, which also carries the HOSTED_PROVIDER gate. This site
+            # duplicated the assembly and bypassed that gate (same bug class as
+            # utils/add_emotion_tags_to_text.py, measured on the hosted route
+            # 2026-12-18). The timeout stays a direct settings read (the shape
+            # tests/test_character_name_resolution.py case 26 holds);
+            # build_model_settings resolves the same live declaration.
+            model_settings = build_model_settings("general")
             response = await async_openai_client.chat.completions.create(
                 model=model_name,
                 messages=[
                     {"role": "system", "content": PROTAGONIST_SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=sampling["temperature"],
-                top_p=sampling["top_p"],
+                temperature=model_settings["temperature"],
+                top_p=model_settings["top_p"],
                 timeout=llm_settings.LLM_TIMEOUT,
-                extra_body=extra_body,
+                extra_body=model_settings["extra_body"],
             )
 
             # Extract and return the protagonist information
