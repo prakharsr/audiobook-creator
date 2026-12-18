@@ -394,10 +394,13 @@ override-dependencies = [
 # because one probe imports a helper out of another harness) before the project imports those
 # inserts make importable, and then load the repo's `.env` by path. Moving the imports above the
 # inserts breaks the run; the third-party imports in the same block are late for the same reason.
+# tests/test_character_ui_state.py adds one move of its own: it chdirs to a scratch dir before
+# importing app, to contain app's import-time side effects (the runner instance, the UI build).
 "scripts/qa/base_stage_concurrency_probe.py" = ["E402"]
 "scripts/qa/voice_design_ab_test.py" = ["E402"]
 "scripts/qa/voice_design_morph_probe.py" = ["E402"]
 "tests/test_char_id_checkpoint.py" = ["E402"]
 "tests/test_character_name_resolution.py" = ["E402"]
+"tests/test_character_ui_state.py" = ["E402"]
 "tests/test_hosted_provider_mode.py" = ["E402"]
 "tests/test_voice_design_parallel.py" = ["E402"]
