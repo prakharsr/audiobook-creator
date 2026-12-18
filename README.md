@@ -95,7 +95,7 @@ Watch the demo video:
 ### Initial Setup
 - Install [Docker](https://www.docker.com/products/docker-desktop/)
 - Make sure host networking is enabled in your docker setup : https://docs.docker.com/engine/network/drivers/host/. Host networking is currently supported in Linux and in docker desktop. To use with [docker desktop, follow these steps](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
-- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., the recommended `Qwen4-35B-A3B` served by Strata, Basalt or llama.cpp — [LLM Model Recommendations](#llm-model-recommendations) routes by GPU). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations).
+- Set up your LLM and expose an OpenAI-compatible endpoint (e.g., the recommended `Qwen4-35B-A3B` served by Strata, Basalt or llama.cpp — [LLM Model Recommendations](#llm-model-recommendations) routes by GPU). The shipped defaults (`NO_THINK_MODE=false`) send `enable_thinking` and a per-request reasoning level with every call, so pick a model that thinks; the levels and what each step runs at are in [LLM Model Recommendations](#llm-model-recommendations). No GPU? [Use a hosted API](#no-gpu-use-a-hosted-api) for the text-model steps; TTS stays local.
 - **Set up TTS Engine**: Choose between Qwen3-TTS, Kokoro, or Orpheus models:
 
    ### Option 1: Qwen3-TTS (Recommended - Most Accurate & Highest Quality; Voice Cloning & Voice Design; 1 GPU with 16 GB+ VRAM, or 2 GPUs)
@@ -335,6 +335,14 @@ LLM_REASONING_EFFORT_SPEAKER_MATCHING=high
 (`NO_THINK_MODE=false` tells the app to send `enable_thinking` / `preserve_thinking` / `reasoning_effort` with every request; `LLM_SCHEMA_REASONING_FIELDS=false` avoids duplicating that reasoning inside the pydantic schema; the two reasoning-level vars set the per-task levels.) Both knobs are read from the environment as text and compared against the exact lower-case string `true`, so `NO_THINK_MODE=True` with a capital `T` means thinking stays on.
 
 Users can swap in other OpenAI-compatible LLMs for each pipeline step to find what works best for their setup — `Qwen4-35B-A3B` above is the only officially recommended one.
+
+#### No GPU? Use a hosted API
+
+The text-model steps — character identification, speaker attribution, voice-design generation, emotion tags — talk to an OpenAI-compatible endpoint, so you can point the app at a hosted API instead of running a model locally. TTS still runs on your machine: pair it with the [Kokoro CPU option](#option-2-kokoro-tts-easiest-to-set-up).
+
+Point the per-step endpoint vars from [LLM Model Recommendations](#llm-model-recommendations) at your provider, and set `HOSTED_PROVIDER=true`. Strict hosted endpoints reject the fields the local stack sends — `chat_template_kwargs`, `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty` — with `400 Unknown name`; the knob makes the app send only `temperature`/`top_p`, and `NO_THINK_MODE` is inert on this route.
+
+Voice design inherits the character-identification values when its own `VOICE_DESIGN_LLM_*` vars are unset. The model's context window must cover the app's per-step batches (`MAX_CONTEXT_WINDOW` defaults to 90,000). A full-book run is a few hundred API calls: check your provider's rate limits and terms — free tiers throttle and some use submitted content — before sending unpublished text.
 
 ### Parallel batch inferencing of audio for faster audio generation
 
