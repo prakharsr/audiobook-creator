@@ -101,15 +101,25 @@ async def main():
     print()
     
     try:
-        async for progress in process_emotion_tags():
+        # Mirror the app's gate (app.py passes True once character identification is
+        # complete): use the attributed book when it exists, else the converted text
+        # as single-voice narrator input - the same two branches the process function
+        # itself implements. main() used to call it with no argument at all, which
+        # raised TypeError on every standalone run.
+        async for progress in process_emotion_tags(os.path.exists("speaker_attributed_book.jsonl")):
             print(progress)
-        
+
         print("You can now generate audiobooks with enhanced emotional expression!")
-        
+
     except Exception as e:
         print(f"\nError processing emotion tags: {str(e)}")
         import traceback
         traceback.print_exc()
+        # A failed run must exit non-zero: this entry point used to swallow the
+        # exception and fall off the end, so a crashed stage reported success to
+        # any caller checking the exit code.
+        import sys
+        sys.exit(1)
 
 if __name__ == "__main__":
     import asyncio
