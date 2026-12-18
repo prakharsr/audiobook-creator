@@ -327,7 +327,7 @@ def case10_per_batch_grounding_before_extraction():
         captured["extraction_maps"].append(list(character_map.keys()))
         return {}, {}
 
-    def fake_save(fingerprint, *, pass1_done_batches, pass1_total_batches, pass1_complete, character_map):
+    def fake_save(fingerprint, *, pass1_done_batches, pass1_total_batches, pass1_complete, character_map, pass1_failed_batches=None):
         captured["saved_maps"].append(dict(character_map))
 
     orig_pass1 = cel.extract_character_info_from_batch

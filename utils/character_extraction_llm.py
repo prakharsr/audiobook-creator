@@ -20,6 +20,7 @@ import re
 import os
 import time
 import json
+import asyncio
 import hashlib
 import random
 import traceback
@@ -45,6 +46,9 @@ from utils.llm_settings import (
     NAME_MAX_EDIT_DISTANCE,
     NAME_ABBREVIATION_MIN_TOKEN_LENGTH,
     CHAR_ID_CHECKPOINT_FLUSH_EVERY,
+    CHAR_ID_BATCH_MAX_ATTEMPTS,
+    CHAR_ID_BATCH_RETRY_BASE_DELAY_S,
+    CHAR_ID_BATCH_RETRY_MAX_DELAY_S,
     deterministic_rng_seed,
 )
 from utils.prompts import (
@@ -145,11 +149,14 @@ def save_char_id_checkpoint(
     character_map: Dict[str, Dict],
     consolidation_done: Optional[List[str]] = None,
     consolidation_complete: bool = False,
+    pass1_failed_batches: Optional[List[int]] = None,
 ) -> None:
     """Atomically persist run progress (tmp + os.replace, same pattern as
     PipelineTaskRunner._save_state). Called after each completed Pass 1 batch
     and after each consolidated character. The consolidation fields default to
-    (empty, incomplete) so Pass 1 batch saves reset them correctly."""
+    (empty, incomplete) so Pass 1 batch saves reset them correctly.
+    pass1_failed_batches holds the 0-based indices of batches whose extraction
+    failed after the bounded retry budget; a resume re-executes exactly those."""
     meta = {
         "fingerprint": fingerprint,
         "pass1_done_batches": pass1_done_batches,
@@ -158,6 +165,7 @@ def save_char_id_checkpoint(
         "character_map": character_map,
         "consolidation_done": consolidation_done if consolidation_done is not None else [],
         "consolidation_complete": consolidation_complete,
+        "pass1_failed_batches": list(pass1_failed_batches) if pass1_failed_batches is not None else [],
         "updated_at": time.time(),
     }
     tmp_path = CHAR_ID_CHECKPOINT_META_FILE + ".tmp"
@@ -234,9 +242,12 @@ def load_char_id_checkpoint(text: str, model_name: str) -> Optional[dict]:
     if meta["fingerprint"] != char_id_fingerprint(text, model_name):
         return None
     # New fields read with defaults (the fingerprint already invalidates any
-    # meta written before the consolidation stage existed).
+    # meta written before the consolidation stage existed). pass1_failed_batches
+    # defaults to [] so a meta written before the field existed stays valid and
+    # behaviour-identical (no checkpoint version bump needed for it).
     meta["consolidation_done"] = meta.get("consolidation_done", [])
     meta["consolidation_complete"] = meta.get("consolidation_complete", False)
+    meta["pass1_failed_batches"] = list(meta.get("pass1_failed_batches", []))
     done = meta["pass1_done_batches"]
     total = meta["pass1_total_batches"]
     if not (isinstance(done, int) and isinstance(total, int) and 0 <= done <= total):
@@ -286,34 +297,52 @@ def get_char_id_checkpoint_summary(model_name: str) -> Optional[dict]:
             "reason": "Checkpoint does not match the current book text or LLM config (or is corrupt) - start a fresh run.",
         }
     total_items = len(preprocess_text_into_lines(text))
+    failed = checkpoint.get("pass1_failed_batches", [])
     if checkpoint["pass1_complete"]:
         if not checkpoint["consolidation_complete"]:
             total_chars = sum(1 for k in checkpoint["character_map"] if k not in ("narrator", "unknown"))
             n = len(checkpoint["consolidation_done"])
-            return {
-                "resumable": True,
-                "stage": "consolidation",
-                "detail": f"Consolidating descriptions: {n}/{total_chars} characters",
-                "pct": (100.0 * n / total_chars) if total_chars else 0.0,
-                "reason": None,
-            }
-        n = len(checkpoint["line_map_prefix"])
+            detail = f"Consolidating descriptions: {n}/{total_chars} characters"
+            pct = (100.0 * n / total_chars) if total_chars else 0.0
+            stage = "consolidation"
+        else:
+            n = len(checkpoint["line_map_prefix"])
+            detail = f"Pass 2: {n}/{total_items} lines"
+            pct = (100.0 * n / total_items) if total_items else 0.0
+            stage = "pass2"
+        if failed:
+            detail += f" ({len(failed)} failed Pass 1 batch(es) pending retry)"
         return {
             "resumable": True,
-            "stage": "pass2",
-            "detail": f"Pass 2: {n}/{total_items} lines",
-            "pct": (100.0 * n / total_items) if total_items else 0.0,
+            "stage": stage,
+            "detail": detail,
+            "pct": pct,
             "reason": None,
         }
     done = checkpoint["pass1_done_batches"]
     total = checkpoint["pass1_total_batches"]
+    detail = f"Pass 1: {done}/{total} batches"
+    if failed:
+        detail += f" ({len(failed)} failed - will retry on resume)"
     return {
         "resumable": True,
         "stage": "pass1",
-        "detail": f"Pass 1: {done}/{total} batches",
+        "detail": detail,
         "pct": (100.0 * done / total) if total else 0.0,
         "reason": None,
     }
+
+
+def get_recorded_pass1_failures() -> List[int]:
+    """The 0-based Pass 1 batch indices recorded as failed in the current
+    checkpoint meta, or [] when no checkpoint exists / none recorded failures.
+    The entry point's completion message uses it to carry a durable failure
+    note: the runner keeps the last yielded string as the step's completed
+    progress, so the note has to be in that string to survive in the UI."""
+    meta = _load_char_id_meta()
+    if not meta:
+        return []
+    return list(meta.get("pass1_failed_batches", []))
 
 
 class Pass2LineWriter:
@@ -446,6 +475,22 @@ def is_systemic_llm_failure(error: Exception) -> bool:
         # endpoint produced no HTTP response at all.
         return True
     return False
+
+
+class CharacterBatchExtractionFailed(Exception):
+    """A Pass 1 batch failed at the content level after the bounded retry
+    budget (bad schema after the agent's own retries, a 4xx, a persistent
+    context overflow, or an unclassified error). Carries the last underlying
+    cause. The caller records the batch as FAILED in the checkpoint (never as
+    complete) and a resume re-executes recorded batches. Systemic endpoint
+    failures never reach this class - they re-raise unchanged and stop the run
+    (is_systemic_llm_failure)."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(
+            f"Pass 1 batch extraction failed after {CHAR_ID_BATCH_MAX_ATTEMPTS} attempts: {cause}"
+        )
+        self.cause = cause
 
 
 # Pydantic models for structured outputs
@@ -1078,6 +1123,9 @@ async def consolidate_character_descriptions(
     pass1_done = meta.get("pass1_done_batches", 0)
     pass1_total = meta.get("pass1_total_batches", 0)
     pass1_complete = meta.get("pass1_complete", True)
+    # Carried through every consolidation save, or the first one would erase
+    # the recorded failed batches (Pass 1 is invariant during consolidation).
+    pass1_failed = list(meta.get("pass1_failed_batches", []))
 
     def _save():
         save_char_id_checkpoint(
@@ -1088,6 +1136,7 @@ async def consolidate_character_descriptions(
             character_map=character_map,
             consolidation_done=list(done),
             consolidation_complete=(len(done) == len(targets)),
+            pass1_failed_batches=pass1_failed,
         )
 
     yield f"Consolidating character descriptions: {len(targets) - len(done)} of {len(targets)} remaining."
@@ -1316,91 +1365,111 @@ async def extract_character_info_from_batch(
     resolver's LLM same-person call uses to separate a misspelling from a real name.
     fingerprint is this run's fingerprint (seeds the deterministic gender-score
     picks, so a re-run of the same book reproduces the same scores).
+
+    Failure policy (uniform, bounded - operator decision 2026-12-18): systemic
+    endpoint failures re-raise immediately and stop the run. Any other
+    exception (schema failure after the agent's own retries, a 4xx incl.
+    429/408, a persistent context overflow, an unclassified error) is retried
+    with exponential backoff + jitter, up to CHAR_ID_BATCH_MAX_ATTEMPTS total
+    attempts (the agent's own retries=3 still applies inside each attempt);
+    when the budget runs out the prompts are dumped to the server log and
+    CharacterBatchExtractionFailed is raised - the caller records the batch as
+    failed in the checkpoint and a resume re-executes it. This deliberately
+    retries failures the error taxonomy classifies as non-retryable: the
+    recorded decision trades the extra attempts for never losing a batch's
+    characters silently.
     """
-    try:
-        batch_text = "\n".join(batch_lines)
+    # Prompt building stays outside the retry loop: the exhausted-budget dump
+    # below prints both prompts, and a rendering failure must surface as itself
+    # (a bug, not a retryable batch failure).
+    batch_text = "\n".join(batch_lines)
 
-        character_context = format_character_map_for_prompt(character_map)
+    character_context = format_character_map_for_prompt(character_map)
 
-        system_prompt = _CHARACTER_EXTRACTION_SYSTEM_PROMPT
+    system_prompt = _CHARACTER_EXTRACTION_SYSTEM_PROMPT
 
-        user_prompt = render_character_extraction_user(character_context, batch_text)
+    user_prompt = render_character_extraction_user(character_context, batch_text)
 
-        # Manual retry logic for context overflow (LLM repetition loops)
-        max_retries = 3
-        result = None
-        
-        for attempt in range(max_retries):
-            try:
-                if attempt > 0:
-                    print(f"Character Extraction - Retry attempt {attempt + 1}/{max_retries}")
-                
-                provider = OpenAIProvider(openai_client=async_openai_client)
-                model = LlamaCppCompatibleChatModel(model_name, provider=provider)
-                agent = Agent(
-                    model=model,
-                    output_type=NativeOutput(CharacterExtractionResult),
-                    retries=3,
-                    model_settings=build_model_settings("deterministic"),
-                    system_prompt=system_prompt
+    last_error: Optional[Exception] = None
+    for attempt in range(CHAR_ID_BATCH_MAX_ATTEMPTS):
+        try:
+            if attempt > 0:
+                print(f"Character Extraction - Retry attempt {attempt + 1}/{CHAR_ID_BATCH_MAX_ATTEMPTS}")
+
+            provider = OpenAIProvider(openai_client=async_openai_client)
+            model = LlamaCppCompatibleChatModel(model_name, provider=provider)
+            agent = Agent(
+                model=model,
+                output_type=NativeOutput(CharacterExtractionResult),
+                retries=3,
+                model_settings=build_model_settings("deterministic"),
+                system_prompt=system_prompt
+            )
+
+            result = await agent.run(user_prompt)
+
+            token_usage = result.usage()
+            print(f"Character Extraction - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
+
+            # Per-character name resolution: deterministic candidate-finding, then the
+            # LLM same-person call decides between them (or 0 -> INSERT); an exact key
+            # resolves directly. See resolve_and_apply_characters. Inside the retry
+            # loop on purpose: a content-level failure here (a disambiguation call
+            # that keeps failing) loses this batch's characters the same way, so it
+            # gets the same bounded retry and the same recorded-failure path.
+            extraction_result: CharacterExtractionResult = result.output
+
+            updates, renames = await resolve_and_apply_characters(
+                extraction_result,
+                character_map,
+                batch_text,
+                book_text,
+                async_openai_client,
+                model_name,
+                fingerprint,
+            )
+            return updates, renames
+
+        except Exception as e:
+            if is_systemic_llm_failure(e):
+                # The endpoint itself failed (server down / 5xx): retrying this
+                # batch cannot help. Stop the run so the user can restart the
+                # LLM and resume from the checkpoint.
+                print(f"Systemic LLM failure - stopping run: {e}")
+                raise
+            last_error = e
+            if attempt < CHAR_ID_BATCH_MAX_ATTEMPTS - 1:
+                # Exponential backoff + jitter, the project's existing shape
+                # (generate_audio_with_retry): wait the failure out instead of
+                # hammering it.
+                delay = min(
+                    CHAR_ID_BATCH_RETRY_BASE_DELAY_S * (2 ** attempt),
+                    CHAR_ID_BATCH_RETRY_MAX_DELAY_S,
                 )
-                
-                result = await agent.run(user_prompt)
-                
-                token_usage = result.usage()
-                print(f"Character Extraction - Usage: {token_usage.input_tokens} input, {token_usage.output_tokens} output, {token_usage.total_tokens} total")
-                
-                break
-                
-            except Exception as e:
-                if is_context_overflow_error(e):
-                    if attempt < max_retries - 1:
-                        print(" Context overflow detected (likely LLM repetition loop). Retrying...")
-                        continue
-                    else:
-                        print(f"Context overflow persisted after {max_retries} retries. Giving up.")
-                        raise
-                else:
-                    raise
-        
-        if result is None:
-            raise Exception("Failed to get result after retries")
-    
-        # Per-character name resolution: deterministic candidate-finding, then the
-        # LLM same-person call decides between them (or 0 -> INSERT); an exact key
-        # resolves directly. See resolve_and_apply_characters.
-        extraction_result: CharacterExtractionResult = result.output
+                jitter = random.uniform(0, 0.1) * delay
+                total_delay = delay + jitter
+                print(
+                    f"Character Extraction - attempt {attempt + 1}/{CHAR_ID_BATCH_MAX_ATTEMPTS} "
+                    f"failed ({e}); retrying in {total_delay:.2f}s"
+                )
+                await asyncio.sleep(total_delay)
 
-        updates, renames = await resolve_and_apply_characters(
-            extraction_result,
-            character_map,
-            batch_text,
-            book_text,
-            async_openai_client,
-            model_name,
-            fingerprint,
-        )
-        return updates, renames
-    
-    except Exception as e:
-        if is_systemic_llm_failure(e):
-            # The endpoint itself failed (server down / 5xx): retrying this
-            # batch cannot help. Stop the run so the user can restart the
-            # LLM and resume from the checkpoint.
-            print(f"Systemic LLM failure - stopping run: {e}")
-            raise
-        print(f"Error extracting character info: {e}")
-        print(f"\n{'='*80}")
-        print("SYSTEM PROMPT:")
-        print(f"{'='*80}")
-        print(system_prompt)
-        print(f"\n{'='*80}")
-        print("USER PROMPT:")
-        print(f"{'='*80}")
-        print(user_prompt)
-        print(f"{'='*80}\n")
-        traceback.print_exc()
-        return {}, {}
+    # Budget exhausted: dump the prompts (server-log debug aid) and signal the
+    # failure to the caller, which records the batch as failed. The old
+    # behaviour here was `return {}, {}` - a fabricated empty result the
+    # checkpoint then marked complete, silently losing the batch's characters.
+    print(f"Error extracting character info: {last_error}")
+    print(f"\n{'='*80}")
+    print("SYSTEM PROMPT:")
+    print(f"{'='*80}")
+    print(system_prompt)
+    print(f"\n{'='*80}")
+    print("USER PROMPT:")
+    print(f"{'='*80}")
+    print(user_prompt)
+    print(f"{'='*80}\n")
+    traceback.print_exception(type(last_error), last_error, last_error.__traceback__)
+    raise CharacterBatchExtractionFailed(last_error)
 
 
 async def identify_speaker_for_dialogue_matching_only(
@@ -1576,6 +1645,15 @@ async def llm_identify_characters_and_output_to_jsonl(
 
     pass1_start = time.perf_counter()
     character_map = None
+    # Resume-recovery detection: the failures recorded when this run started,
+    # and a snapshot of the checkpoint's character map. Both are empty/None on
+    # a fresh run, so a fresh run's recorded failures never trigger a redo -
+    # there is no downstream state to redo yet.
+    failed_before = set(checkpoint.get("pass1_failed_batches", [])) if checkpoint else set()
+    map_before = (
+        json.dumps(checkpoint["character_map"], sort_keys=True, ensure_ascii=False)
+        if checkpoint else None
+    )
     async for update in extract_all_characters_from_full_text(
         processed_items,
         async_openai_client,
@@ -1592,6 +1670,59 @@ async def llm_identify_characters_and_output_to_jsonl(
     # book text to the book's own spelling. Idempotent, so a resumed run is
     # safe (a grounded name occurs in the book -> second pass is a no-op).
     ground_character_names(character_map, text, fingerprint)
+
+    # Failed-batch recovery (operator decision 2026-12-18): a retry that
+    # succeeded AND changed the character map makes every shipped description
+    # and speaker attribution stale - a recovered batch's UPDATEs can merge
+    # new facts into already-consolidated entries. Reset consolidation and
+    # invalidate Pass 2's output so both are redone against the recovered map.
+    # A retry that legitimately extracts nothing changes no map and triggers
+    # no redo; a batch that failed and failed again is not "recovered". (A
+    # grounding self-heal rename between snapshot and loop end counts as a map
+    # change - the safe direction: an extra redo, never a stale ship.)
+    meta_after = _load_char_id_meta() or {}
+    failed_after = set(meta_after.get("pass1_failed_batches", []))
+    recovered = failed_before - failed_after
+    map_changed = (
+        map_before is not None
+        and json.dumps(character_map, sort_keys=True, ensure_ascii=False) != map_before
+    )
+    redo_downstream = bool(recovered) and map_changed
+    if checkpoint is not None:
+        # Keep the in-memory checkpoint in step with the meta the Pass 1 loop
+        # just wrote: consolidation's per-character saves read these fields
+        # back, and a stale pass1_done_batches there would rewind the durable
+        # record on the next save.
+        for _key in ("pass1_done_batches", "pass1_total_batches", "pass1_complete"):
+            if _key in meta_after:
+                checkpoint[_key] = meta_after[_key]
+        checkpoint["pass1_failed_batches"] = sorted(failed_after)
+    if redo_downstream:
+        print(
+            f"Recovered {len(recovered)} failed Pass 1 batch(es) - redoing description "
+            "consolidation and speaker attribution against the recovered map."
+        )
+        checkpoint["consolidation_done"] = []
+        checkpoint["consolidation_complete"] = False
+        checkpoint["line_map_prefix"] = []
+        save_char_id_checkpoint(
+            fingerprint,
+            pass1_done_batches=checkpoint["pass1_done_batches"],
+            pass1_total_batches=checkpoint["pass1_total_batches"],
+            pass1_complete=checkpoint["pass1_complete"],
+            character_map=character_map,
+            consolidation_done=[],
+            consolidation_complete=False,
+            pass1_failed_batches=checkpoint["pass1_failed_batches"],
+        )
+        # Pass2LineWriter only truncates the jsonl on a non-empty prefix, so
+        # empty the file explicitly or the redo would append to the stale
+        # speaker attribution written against the pre-recovery map.
+        empty_file("speaker_attributed_book.jsonl")
+        yield (
+            f"Recovered {len(recovered)} failed Pass 1 batch(es) - redoing description "
+            "consolidation and speaker attribution against the recovered character map."
+        )
 
     print("\nPASS 1 Complete!")
     print(f" PASS 1 (Character Extraction) took {pass1_elapsed:.2f}s ({pass1_elapsed/60:.2f} min)")
@@ -1714,7 +1845,22 @@ async def llm_identify_characters_and_output_to_jsonl(
     print(f"   - PASS 2 (Speaker Attribution): {pass2_elapsed:.2f}s ({pass2_elapsed/60:.2f} min)")
     print(f"   - Total: {pass1_elapsed + pass2_elapsed:.2f}s ({(pass1_elapsed + pass2_elapsed)/60:.2f} min)")
     print(f"{'='*80}\n")
-    
+
+    # Durable failure summary: the runner keeps the last yielded string as the
+    # step's completed progress, so a run that finished with batches still
+    # recorded as failed says so here (the entry point's completion message
+    # carries the same note for the UI). A redo run that cleared the failures
+    # records nothing and yields no summary.
+    meta_final = _load_char_id_meta() or {}
+    failed_final = sorted(meta_final.get("pass1_failed_batches", []))
+    if failed_final:
+        listing = ", ".join(str(i + 1) for i in failed_final)  # 1-based for the human
+        yield (
+            f"Character identification finished with {len(failed_final)} failed Pass 1 "
+            f"batch(es) still recorded (batch {listing}): characters from those batches may "
+            "be missing; a resume retries them."
+        )
+
     yield line_map, found_characters, character_map
 
 
@@ -1774,10 +1920,14 @@ async def extract_all_characters_from_full_text(
 
     Resumable: batches with index below checkpoint['pass1_done_batches'] are
     skipped (their result is already folded into the checkpoint's
-    character_map), and the checkpoint meta is rewritten after every newly
-    completed batch. Before every batch extraction the map is book-grounded
-    (ground_character_names), so per-batch name resolution always resolves
-    onto the book-correct spelling of a character name.
+    character_map) - except batches recorded in checkpoint['pass1_failed_batches'],
+    which a resume re-executes. A batch that fails after the bounded retry
+    budget is recorded as failed (never as complete), surfaced as a yielded
+    message, and the run continues; the checkpoint meta is rewritten after
+    every newly completed batch and after every recorded failure. Before every
+    batch extraction the map is book-grounded (ground_character_names), so
+    per-batch name resolution always resolves onto the book-correct spelling
+    of a character name.
 
     Args:
         processed_items: List of preprocessed items from preprocess_text_into_lines()
@@ -1817,14 +1967,24 @@ async def extract_all_characters_from_full_text(
     batches = compute_pass1_batches(processed_items)
     total_items = len(processed_items)
 
+    # Recorded failures (0-based indices - the meta stores 0-based, the
+    # user-facing message below prints 1-based): a resume re-executes exactly
+    # these, even when they sit below the done frontier.
+    failed_set: Set[int] = (
+        set(checkpoint.get("pass1_failed_batches", [])) if checkpoint is not None else set()
+    )
+    retried_below_done = False
+
     for batch_idx, (start_idx, end_idx, batch) in enumerate(batches):
         for item_idx in range(start_idx, end_idx):
             progress_pct = int((item_idx + 1) * 100 / total_items)
             yield (f"Pass 1: Extracting Characters. Progress: {item_idx + 1}/{total_items} ({progress_pct}%)")
             print(f"Pass 1 Progress: {item_idx + 1}/{total_items} ({progress_pct}%)")
 
-        if batch_idx < done_batches:
+        if batch_idx < done_batches and batch_idx not in failed_set:
             continue  # Completed in a prior run; result already in the checkpoint map.
+        if batch_idx < done_batches:
+            retried_below_done = True  # A recorded failure re-executed below the done frontier.
 
         # Ground the map before every extraction: a typo'd canonical (which a
         # guaranteed INSERT can create on a character's first corrupted
@@ -1835,21 +1995,67 @@ async def extract_all_characters_from_full_text(
         # Pure and idempotent; cheap against a minutes-long LLM batch.
         ground_character_names(character_map, book_text, fingerprint)
 
-        updates, renames = await extract_character_info_from_batch(
-            batch,
-            character_map,
-            async_openai_client,
-            model_name,
-            book_text,
-            fingerprint,
-        )
+        try:
+            updates, renames = await extract_character_info_from_batch(
+                batch,
+                character_map,
+                async_openai_client,
+                model_name,
+                book_text,
+                fingerprint,
+            )
+        except CharacterBatchExtractionFailed as e:
+            # Content-level failure after the bounded retry budget: record the
+            # batch as FAILED (never as complete), surface it in the step log
+            # (yielded strings are the app's only channel), and keep going -
+            # a resume re-executes recorded batches.
+            cause = str(e.cause)
+            cause_short = cause[:200] + ("..." if len(cause) > 200 else "")
+            message = (
+                f"Pass 1: batch {batch_idx + 1}/{len(batches)} failed - {cause_short}. "
+                "Characters from this batch may be missing (recorded; a resume retries it)."
+            )
+            print(message)
+            yield message
+            failed_set.add(batch_idx)
+            save_char_id_checkpoint(
+                fingerprint,
+                pass1_done_batches=batch_idx + 1,
+                pass1_total_batches=len(batches),
+                pass1_complete=(batch_idx + 1) == len(batches),
+                character_map=character_map,
+                pass1_failed_batches=sorted(failed_set),
+            )
+            continue
+
         apply_extraction_updates(character_map, updates, renames)
+        if batch_idx in failed_set:
+            # A resumed retry of a recorded failure succeeded: clear it.
+            failed_set.discard(batch_idx)
         save_char_id_checkpoint(
             fingerprint,
             pass1_done_batches=batch_idx + 1,
             pass1_total_batches=len(batches),
             pass1_complete=(batch_idx + 1) == len(batches),
             character_map=character_map,
+            pass1_failed_batches=sorted(failed_set),
+        )
+
+    if retried_below_done:
+        # The loop has now scanned every batch (skipped or re-executed), so the
+        # done frontier is the total. A retry's per-batch save below the old
+        # frontier would otherwise leave the meta claiming an incomplete Pass 1
+        # (done < total) while the jsonl may already hold Pass 2's output - a
+        # state the resume loader rejects, turning the next resume into a fresh
+        # re-run. Only fires when a recorded failure was re-executed below the
+        # frontier (a fresh run's last batch save already wrote done=total).
+        save_char_id_checkpoint(
+            fingerprint,
+            pass1_done_batches=len(batches),
+            pass1_total_batches=len(batches),
+            pass1_complete=True,
+            character_map=character_map,
+            pass1_failed_batches=sorted(failed_set),
         )
 
     # Degenerate case (no batchable text): still persist a complete Pass 1 so

@@ -145,6 +145,16 @@ NAME_ABBREVIATION_MIN_TOKEN_LENGTH = int(os.environ.get("NAME_ABBREVIATION_MIN_T
 # jsonl items per fsync for the resumable two-pass checkpoint.
 CHAR_ID_CHECKPOINT_FLUSH_EVERY = int(os.environ.get("CHAR_ID_CHECKPOINT_FLUSH_EVERY", "5"))
 
+# Bounded retry for a Pass 1 batch's content-level failures (schema failure after
+# the agent's own retries, a 4xx, a persistent context overflow, unclassified):
+# exponential backoff with jitter between attempts, and the batch is recorded as
+# failed in the checkpoint when the budget runs out. Systemic endpoint failures
+# bypass this loop entirely (the run stops; the checkpoint resumes it). Plain
+# constants, matching the MAX_RETRIES / BASE_DELAY / MAX_DELAY precedent above.
+CHAR_ID_BATCH_MAX_ATTEMPTS = 3
+CHAR_ID_BATCH_RETRY_BASE_DELAY_S = 1.0
+CHAR_ID_BATCH_RETRY_MAX_DELAY_S = 10.0
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Per-task LLM endpoints (base URL / api key / model)

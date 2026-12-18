@@ -23,6 +23,7 @@ from openai import AsyncOpenAI
 from utils.llm_utils import check_if_llm_is_up
 from utils.character_extraction_llm import (
     clear_char_id_checkpoint,
+    get_recorded_pass1_failures,
     load_char_id_checkpoint,
     llm_identify_characters_and_output_to_jsonl,
     preprocess_text_into_lines,
@@ -78,8 +79,17 @@ async def identify_characters_and_output_book_to_jsonl(text: str, force_fresh: b
     if checkpoint is None:
         clear_char_id_checkpoint()
 
+    failed = checkpoint.get("pass1_failed_batches", []) if checkpoint else []
     if checkpoint is None:
         yield "Starting fresh character identification."
+    elif failed:
+        # Recorded failures take precedence in the resume message: what the
+        # resume does with them (retry, and redo downstream if they recover)
+        # matters more than where the batch counters sit.
+        yield (
+            f"Resuming: {len(failed)} failed Pass 1 batch(es) will be retried; if they "
+            "succeed, description consolidation and speaker attribution are redone."
+        )
     elif checkpoint["pass1_complete"]:
         if not checkpoint["consolidation_complete"]:
             done = len(checkpoint["consolidation_done"])
@@ -99,7 +109,20 @@ async def identify_characters_and_output_book_to_jsonl(text: str, force_fresh: b
     ):
         yield update
 
-    yield "Character Identification Completed. You can now move onto the next step (Audiobook generation)."
+    # The completion message is the last progress string the runner keeps, so a
+    # run that finished with recorded failures says so here - the pipeline's
+    # own end-of-run summary would be overwritten by this string in the UI.
+    failed_after = get_recorded_pass1_failures()
+    if failed_after:
+        listing = ", ".join(str(i + 1) for i in sorted(failed_after))  # 1-based for the human
+        yield (
+            f"Character Identification Completed with {len(failed_after)} failed Pass 1 "
+            f"batch(es) recorded (batch {listing}): characters from those batches may be "
+            "missing, and a resume retries them. You can now move onto the next step "
+            "(Audiobook generation)."
+        )
+    else:
+        yield "Character Identification Completed. You can now move onto the next step (Audiobook generation)."
 
 async def process_book_and_identify_characters(force_fresh: bool = False):
     is_llm_up, message = await check_if_llm_is_up(async_openai_client, model_name)
