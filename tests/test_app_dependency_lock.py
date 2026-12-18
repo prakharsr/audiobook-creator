@@ -217,7 +217,7 @@ REQUIREMENTS = REPO_ROOT / "requirements.txt"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 SERVE_WRAPPER = REPO_ROOT / "scripts" / "serve_qwen3_tts.py"
 README = REPO_ROOT / "README.md"
-# The job that runs the five guards. It is checked here because the guards are the repo's only
+# The job that runs the seven guards. It is checked here because the guards are the repo's only
 # verification and a `pytest` run collects zero cases from them, so a step nobody wired, or an
 # install step that trusts a lock nobody asserted on, is invisible until a render breaks.
 GUARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "guards.yml"
