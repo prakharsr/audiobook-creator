@@ -26,7 +26,7 @@ Watch the demo video:
    - Step 1: Identifies unique characters and their age, gender, personality traits, and speaking style using an LLM via an OpenAI-compatible API.
    - Step 2: Attributes the speakers identified in each line of text using the characters identified in step 1 using an LLM via an OpenAI-compatible API.
    - Names are resolved against the whole book (a same-person LLM judgment backed by how often each spelling occurs in the book, plus pure book-grounding renames), each character's description is consolidated into a final identity, and the step checkpoints per batch so an interrupted run resumes.
-   - A batch that keeps failing after its retries is recorded as failed (never as complete) and shown in the step's log. A resume retries it; if the retry recovers characters, description consolidation and speaker attribution are redone.
+   - A batch that keeps failing after its retries is recorded as failed (never as complete) in the checkpoint; the failure is printed to the server log, and the run's completion message names the failed batches. A resume retries it; if the retry recovers characters, description consolidation and speaker attribution are redone.
    - Outputs two files:
      - `speaker_attributed_book.jsonl`: Each line of text annotated with the identified speaker.
      - `character_gender_map.json`: Metadata about characters, including name, age, gender, gender score, and (when generated in step 3) a voice design instruction for Qwen3-TTS.
